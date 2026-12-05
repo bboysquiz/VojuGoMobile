@@ -15,9 +15,18 @@ export interface ContractorVehicle {
   id: string;
   model: string;
   license_plate: string;
-  properties: VehicleProperties;
+  properties: Partial<VehicleProperties>;
+  publication_status: VehiclePublicationStatus;
+  verification_status: VehicleVerificationStatus;
+  first_published_at?: string | null;
+  publication_rejection_reason?: string | null;
+  field_comments?: Record<string, string> | null;
+  sts?: string | null;
   owner_id?: string;
 }
+
+export type VehiclePublicationStatus = 'draft' | 'pending_verification' | 'pending_review' | 'published';
+export type VehicleVerificationStatus = 'unverified' | 'pending' | 'verified' | 'not_found' | 'verification_failed';
 
 export interface ContractorVehicleFormValue {
   model: string;
@@ -28,7 +37,91 @@ export interface ContractorVehicleFormValue {
 export interface CreateContractorVehicleRequest {
   model: string;
   license_plate: string;
-  properties: VehicleProperties;
+  properties?: VehicleProperties;
+}
+
+export interface VehiclePublishValidation {
+  vehicle_id: string;
+  errors: { field: string; message: string; code?: string }[];
+}
+
+export type VehicleReplacementPhotoSlot = 'front' | 'rear' | 'left' | 'right';
+export type VehiclePhotoSlot = VehicleReplacementPhotoSlot | 'sts_front' | 'sts_back';
+
+export interface VehiclePhoto {
+  slot: VehiclePhotoSlot;
+  photo_id: string;
+  width: number;
+  height: number;
+  content_type: string;
+  size_bytes: number;
+  created_at: string;
+}
+
+export interface VehiclePhotoList {
+  photos: VehiclePhoto[];
+  slots?: { slot: VehiclePhotoSlot; photo_id?: string | null; active_upload_id?: string | null }[] | null;
+}
+
+export interface VehiclePhotoCandidate extends Omit<VehiclePhoto, 'slot' | 'photo_id'> {
+  slot: VehicleReplacementPhotoSlot;
+  candidate_id: string;
+}
+
+export interface VehiclePhotoChangeSet {
+  revision: number;
+  candidates: VehiclePhotoCandidate[];
+  submitted_review_id?: string | null;
+  last_rejection_reason?: string | null;
+}
+
+export interface VehicleReview {
+  id: string;
+  vehicle_id: string;
+  kind: 'publication' | 'photo_replacement';
+  status: 'pending_verification' | 'pending_review' | 'approved' | 'rejected' | 'withdrawn';
+  submitted_at: string;
+  ready_at?: string | null;
+  resolved_at?: string | null;
+  reviewer_id?: string | null;
+  verification_id?: string | null;
+  photo_set_revision?: number | null;
+  rejection_reason?: string | null;
+  field_comments?: Record<string, string> | null;
+}
+
+export interface VehiclePhotoURL {
+  url: string;
+  expires_at: string;
+}
+
+export interface VehiclePhotoFile {
+  uri: string;
+  name: string;
+  type: string;
+  sizeBytes: number;
+  file?: File;
+}
+
+export interface VehiclePhotoUploadCreated {
+  upload_id: string;
+  method: 'POST';
+  url: string;
+  fields: Record<string, string>;
+  upload_expires_at: string;
+  session_expires_at: string;
+  max_size_bytes: number;
+}
+
+export interface VehiclePhotoUploadState {
+  upload_id: string;
+  vehicle_id: string;
+  slot: VehiclePhotoSlot;
+  status: 'pending' | 'processing' | 'attached' | 'rejected' | 'failed' | 'cancelled' | 'expired';
+  created_at: string;
+  session_expires_at: string;
+  upload_expires_at: string;
+  reject_code?: string | null;
 }
 
 export interface VehicleTypeOption {

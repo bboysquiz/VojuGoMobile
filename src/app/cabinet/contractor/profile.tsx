@@ -1,7 +1,5 @@
-import { ProfileScreen } from '../../../features/cabinet/components/ProfileScreen';
+import { ContractorProfileScreen } from '../../../features/cabinet/contractor/components/ContractorProfileScreen';
 
 export default function ContractorProfile() {
-  return (
-    <ProfileScreen role="contractor" />
-  );
+  return <ContractorProfileScreen />;
 }

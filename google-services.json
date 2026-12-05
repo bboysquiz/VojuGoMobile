@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "744129029333",
+    "project_id": "vozhugo-4f462",
+    "storage_bucket": "vozhugo-4f462.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:744129029333:android:dc75fce90eedf1bfb76e5c",
+        "android_client_info": {
+          "package_name": "ru.vozhugo.mobile"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDeKBDC7FUeZTtGR_eLVDxWpHJWN_29CUI"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

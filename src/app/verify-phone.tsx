@@ -1,17 +1,8 @@
 import { Image } from 'expo-image';
-
+import { Redirect, useLocalSearchParams, useRouter } from 'expo-router';
+import { useEffect, useRef, useState } from 'react';
 import {
-  useLocalSearchParams,
-  useRouter,
-} from 'expo-router';
-
-import {
-  useEffect,
-  useRef,
-  useState,
-} from 'react';
-
-import {
+  ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -20,139 +11,131 @@ import {
   Text,
   View,
 } from 'react-native';
-
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useResponsiveLayout } from '../hooks/use-responsive-layout';
-
+import {
+  confirmRegistrationCode,
+  getSelf,
+  resendRegistrationCode,
+} from '../features/auth/api/auth.api';
 import { AuthCodeInput } from '../features/auth/components/AuthCodeInput';
+import { AuthSubmitButton } from '../features/auth/components/AuthSubmitButton';
+import { useResponsiveLayout } from '../hooks/use-responsive-layout';
+import { ApiError, isAbortError } from '../shared/api/http';
+import { formatPhone, isValidPhone } from '../shared/lib/phone';
 
-import { formatPhone } from '../shared/lib/phone';
-
-const RESEND_COOLDOWN_SECONDS = 18;
+const RESEND_COOLDOWN_SECONDS = 60;
 
 export default function VerifyPhoneScreen() {
   const router = useRouter();
   const { isLandscape } = useResponsiveLayout();
-
-  const params = useLocalSearchParams<{
-    phone?: string;
-    role?: string;
-  }>();
-
-  const phone =
-    typeof params.phone === 'string'
-      ? params.phone
-      : '+79000000000';
-
-  const role =
-    params.role === 'contractor'
-      ? 'contractor'
-      : 'customer';
+  const params = useLocalSearchParams<{ phone?: string; role?: string }>();
+  const phone = typeof params.phone === 'string' ? params.phone : '';
+  const role = params.role === 'contractor' ? 'contractor' : 'customer';
+  const signupRoute = { pathname: '/signup', params: { role } } as const;
 
   const [code, setCode] = useState('');
+  const [error, setError] = useState('');
+  const [confirmed, setConfirmed] = useState(false);
+  const [operation, setOperation] = useState<'confirm' | 'send' | null>(null);
+  const [resendCooldown, setResendCooldown] = useState(RESEND_COOLDOWN_SECONDS);
+  const [resendAt, setResendAt] = useState(() => Date.now() + RESEND_COOLDOWN_SECONDS * 1000);
+  const request = useRef<AbortController | null>(null);
+  const busy = operation !== null;
 
-  const [
-    resendCooldown,
-    setResendCooldown,
-  ] = useState(
-    RESEND_COOLDOWN_SECONDS
-  );
+  useEffect(() => {
+    const timer = setInterval(() => {
+      const remaining = Math.max(0, Math.ceil((resendAt - Date.now()) / 1000));
+      setResendCooldown(remaining);
+      if (remaining === 0) clearInterval(timer);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [resendAt]);
 
-  const timerRef = useRef<
-    ReturnType<typeof setInterval> | undefined
-  >(undefined);
+  useEffect(() => () => request.current?.abort(), []);
 
-  function stopTimer() {
-    if (timerRef.current !== undefined) {
-      clearInterval(timerRef.current);
-      timerRef.current = undefined;
+  function startTimer(seconds = RESEND_COOLDOWN_SECONDS) {
+    setResendCooldown(seconds);
+    setResendAt(Date.now() + seconds * 1000);
+  }
+
+  function handleCodeChange(nextCode: string) {
+    setCode(nextCode);
+    setError('');
+  }
+
+  async function run(
+    nextOperation: 'confirm' | 'send',
+    task: (signal: AbortSignal) => Promise<void>,
+  ) {
+    if (request.current) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+
+    request.current = controller;
+    setOperation(nextOperation);
+    setError('');
+
+    try {
+      await task(signal);
+    } catch (reason) {
+      if (signal.aborted || isAbortError(reason)) return;
+      if (nextOperation === 'send' && reason instanceof ApiError && reason.status === 429) {
+        startTimer(reason.retryAfterSeconds ?? RESEND_COOLDOWN_SECONDS);
+      }
+
+      const fallback = nextOperation === 'send'
+        ? 'Не удалось отправить код'
+        : 'Не удалось завершить регистрацию';
+      setError(reason instanceof Error ? reason.message : fallback);
+    } finally {
+      request.current = null;
+      if (!signal.aborted) setOperation(null);
     }
   }
 
-  function startTimer() {
-    stopTimer();
+  function continueRegistration(completedCode?: string) {
+    if (!confirmed && !/^\d{4}$/.test(completedCode ?? '')) return;
 
-    setResendCooldown(
-      RESEND_COOLDOWN_SECONDS
-    );
+    void run('confirm', async (signal) => {
+      if (!confirmed && completedCode) {
+        await confirmRegistrationCode(completedCode, signal);
+        if (signal.aborted) return;
+        setConfirmed(true);
+      }
 
-    timerRef.current = setInterval(() => {
-      setResendCooldown((current) => {
-        if (current <= 1) {
-          stopTimer();
-          return 0;
-        }
+      const user = await getSelf(signal);
+      if (signal.aborted) return;
+      if (user.status !== 'active') {
+        throw new Error('Не удалось завершить регистрацию. Попробуйте снова.');
+      }
 
-        return current - 1;
-      });
-    }, 1000);
-  }
-
-  useEffect(() => {
-    startTimer();
-
-    return () => {
-      stopTimer();
-    };
-  }, []);
-
-  function handleCodeChange(
-    nextCode: string
-  ) {
-    setCode(
-      nextCode
-        .replace(/\D/g, '')
-        .slice(0, 4)
-    );
-  }
-
-  function handleCodeComplete(
-    completedCode: string
-  ) {
-    /*
-     * Пока API не подключаем.
-     *
-     * Позже здесь будет:
-     *
-     * await verifyCode({
-     *   code: completedCode,
-     * })
-     *
-     * и переход в кабинет.
-     */
-
-    setCode(completedCode);
-  }
-
-  function handleChangePhone() {
-    router.replace({
-      pathname: '/signup',
-      params: {
-        role,
-      },
+      if (role === 'customer' && user.roles.includes('customer')) {
+        router.replace('/cabinet/customer/new');
+      } else if (user.roles.includes('contractor')) {
+        router.replace('/cabinet/contractor');
+      } else if (user.roles.includes('customer')) {
+        router.replace('/cabinet/customer/new');
+      } else {
+        throw new Error('Для пользователя не назначена поддерживаемая роль');
+      }
     });
   }
 
   function handleResend() {
-    if (resendCooldown > 0) {
-      return;
-    }
+    if (resendCooldown > 0 || confirmed) return;
 
-    /*
-     * Пока API не подключаем.
-     *
-     * Позже здесь будет:
-     *
-     * await sendVerificationCode()
-     */
-
-    setCode('');
-    startTimer();
+    void run('send', async (signal) => {
+      await resendRegistrationCode(signal);
+      if (signal.aborted) return;
+      setCode('');
+      startTimer();
+    });
   }
 
-  const resendText = `Получить новый код через 0:${String(
-    resendCooldown
-  ).padStart(2, '0')}`;
+  const resendMinutes = Math.floor(resendCooldown / 60);
+  const resendSeconds = String(resendCooldown % 60).padStart(2, '0');
+
+  if (!isValidPhone(phone)) return <Redirect href={signupRoute} />;
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -207,7 +190,8 @@ export default function VerifyPhoneScreen() {
 
                 <Pressable
                   accessibilityRole="button"
-                  onPress={handleChangePhone}
+                  disabled={busy}
+                  onPress={() => router.replace(signupRoute)}
                   hitSlop={8}
                 >
                   <Text
@@ -220,23 +204,34 @@ export default function VerifyPhoneScreen() {
                 </Pressable>
               </View>
 
-              <AuthCodeInput
-                value={code}
-                onChange={
-                  handleCodeChange
-                }
-                onComplete={
-                  handleCodeComplete
-                }
-              />
+              {confirmed ? (
+                error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null
+              ) : (
+                <AuthCodeInput
+                  value={code}
+                  error={error}
+                  disabled={busy}
+                  onChange={handleCodeChange}
+                  onComplete={continueRegistration}
+                />
+              )}
 
-              {resendCooldown > 0 ? (
+              {operation === 'confirm' ? (
+                <ActivityIndicator accessibilityLabel="Проверяем код" color="#191919" />
+              ) : confirmed ? (
+                <AuthSubmitButton
+                  label="Продолжить"
+                  onPress={() => continueRegistration()}
+                />
+              ) : resendCooldown > 0 ? (
                 <Text style={styles.timer}>
-                  {resendText}
+                  Получить новый код через {resendMinutes}:{resendSeconds}
                 </Text>
               ) : (
                 <Pressable
                   accessibilityRole="button"
+                  accessibilityState={{ busy }}
+                  disabled={busy}
                   onPress={handleResend}
                   style={({ pressed }) => [
                     styles.resendButton,
@@ -249,7 +244,7 @@ export default function VerifyPhoneScreen() {
                       styles.resendButtonText
                     }
                   >
-                    Получить новый код
+                    {busy ? 'Отправляем…' : 'Получить новый код'}
                   </Text>
                 </Pressable>
               )}
@@ -389,6 +384,14 @@ const styles = StyleSheet.create({
     textAlign: 'center',
 
     includeFontPadding: false,
+  },
+
+  error: {
+    color: '#cf3728',
+    fontFamily: 'Roboto_400Regular',
+    fontSize: 13,
+    lineHeight: 18,
+    textAlign: 'center',
   },
 
   resendButton: {

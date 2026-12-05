@@ -1,11 +1,12 @@
 import { StyleSheet, Text, View } from 'react-native';
 
-export type OrderStatusTone = 'blue' | 'yellow' | 'green' | 'gray' | 'rust' | 'neutral';
+export type OrderStatusTone = 'blue' | 'yellow' | 'green' | 'gray' | 'rust' | 'neutral' | 'solid-green';
 
 const colors = {
   blue: { backgroundColor: '#e6ecf7', color: '#3363bf' },
   yellow: { backgroundColor: '#ffeeb7', color: '#cd5500' },
   green: { backgroundColor: '#c9fae3', color: '#02a156' },
+  'solid-green': { backgroundColor: '#1ab26a', color: '#ffffff' },
   gray: { backgroundColor: '#f3f3f3', color: '#808080' },
   rust: { backgroundColor: '#ffe0dc', color: '#d83b2f' },
   neutral: { backgroundColor: '#eef0f5', color: '#191919' },

@@ -27,12 +27,14 @@ export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
   readonly retryAfterSeconds?: number;
+  readonly details?: unknown;
 
   constructor(
     message: string,
     code: string,
     status: number,
-    retryAfterSeconds?: number
+    retryAfterSeconds?: number,
+    details?: unknown,
   ) {
     super(message);
 
@@ -40,6 +42,7 @@ export class ApiError extends Error {
     this.code = code;
     this.status = status;
     this.retryAfterSeconds = retryAfterSeconds;
+    this.details = details;
   }
 }
 
@@ -94,26 +97,17 @@ export async function refreshSession(): Promise<boolean> {
   }
 
   refreshPromise = (async () => {
-    const refreshToken =
-      await getRefreshToken();
-
-    if (!refreshToken) {
-      return false;
-    }
-
     try {
+      const refreshToken = await getRefreshToken();
+      const headers = new Headers({ Accept: 'application/json' });
+      if (refreshToken) headers.set('Content-Type', 'application/json');
       const response = await fetch(
         getApiUrl('/auth/refresh'),
         {
           method: 'POST',
-          headers: {
-            Accept: 'application/json',
-            'Content-Type':
-              'application/json',
-          },
-          body: JSON.stringify({
-            refresh_token: refreshToken,
-          }),
+          credentials: refreshToken ? undefined : 'include',
+          headers,
+          body: refreshToken ? JSON.stringify({ refresh_token: refreshToken }) : undefined,
         }
       );
 
@@ -244,7 +238,8 @@ export async function apiRequest<T>(
         'Ошибка при выполнении запроса',
       error?.code || 'HTTP_ERROR',
       response.status,
-      Number.isFinite(seconds) ? Math.max(0, seconds) : undefined
+      Number.isFinite(seconds) ? Math.max(0, seconds) : undefined,
+      responseBody,
     );
   }
 

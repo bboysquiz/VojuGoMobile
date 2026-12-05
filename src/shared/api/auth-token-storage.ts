@@ -1,4 +1,5 @@
 import * as SecureStore from 'expo-secure-store';
+import { Platform } from 'react-native';
 
 const REFRESH_TOKEN_KEY =
   'vojugo_refresh_token';
@@ -16,6 +17,7 @@ export function setAccessToken(
 }
 
 export async function getRefreshToken() {
+  if (Platform.OS === 'web') return null;
   return SecureStore.getItemAsync(
     REFRESH_TOKEN_KEY
   );
@@ -27,6 +29,8 @@ export async function saveAuthTokens(
 ) {
   accessToken = access;
 
+  if (Platform.OS === 'web') return;
+
   await SecureStore.setItemAsync(
     REFRESH_TOKEN_KEY,
     refresh
@@ -35,6 +39,8 @@ export async function saveAuthTokens(
 
 export async function clearAuthTokens() {
   accessToken = null;
+
+  if (Platform.OS === 'web') return;
 
   await SecureStore.deleteItemAsync(
     REFRESH_TOKEN_KEY

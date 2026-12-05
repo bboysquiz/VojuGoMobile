@@ -130,15 +130,14 @@ export default function ContractorOrdersPage() {
         getVehicleTypes(),
       ]);
 
-      const equipmentTypes = [
-        ...new Set(
-          loadedVehicles.map(
-            (vehicle) =>
-              vehicle.properties
-                .type
-          )
-        ),
-      ] as VehicleType[];
+      const publishedVehicles = loadedVehicles.filter(
+        (vehicle) => vehicle.publication_status === 'published',
+      );
+      const equipmentTypes = [...new Set(
+        publishedVehicles
+          .map((vehicle) => vehicle.properties.type)
+          .filter((type): type is VehicleType => type !== undefined),
+      )];
 
       const feedOrders =
         equipmentTypes.length >
@@ -165,9 +164,7 @@ export default function ContractorOrdersPage() {
         )
       );
 
-      setVehicles(
-        loadedVehicles
-      );
+      setVehicles(publishedVehicles);
 
       setTypeLabels(
         Object.fromEntries(

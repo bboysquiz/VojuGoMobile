@@ -33,6 +33,6 @@ export function formatVehiclePropertyValue(name: string, value: unknown): string
   }
 }
 
-export function getVehiclePropertyEntries(properties: VehicleProperties) {
+export function getVehiclePropertyEntries(properties: Partial<VehicleProperties>) {
   return Object.entries(properties).filter(([name, value]) => name !== 'type' && value !== undefined && value !== null && value !== '');
 }

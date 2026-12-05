@@ -1,11 +1,12 @@
 import { Image } from 'expo-image';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 
 import {
   Pressable,
   StyleSheet,
   Text,
   TextInput,
+  type TextInputInstance,
   type TextInputProps,
   View,
 } from 'react-native';
@@ -20,6 +21,8 @@ type AuthInputProps = Omit<
   error?: string;
   hint?: string;
   appearance?: 'default' | 'recovery';
+  clearable?: boolean;
+  wrapPlaceholder?: boolean;
 };
 
 export function AuthInput({
@@ -29,10 +32,16 @@ export function AuthInput({
   error = '',
   hint = '',
   appearance = 'default',
+  clearable = false,
+  wrapPlaceholder = false,
+  placeholder = label,
   secureTextEntry = false,
+  onBlur,
+  onFocus,
   style,
   ...inputProps
 }: AuthInputProps) {
+  const inputRef = useRef<TextInputInstance>(null);
   const [isFocused, setIsFocused] =
     useState(false);
 
@@ -44,6 +53,8 @@ export function AuthInput({
   const isFilled = value.length > 0;
   const isPasswordField =
     secureTextEntry;
+  const hasAccessory = isFilled && (isPasswordField || clearable);
+  const showWrappedPlaceholder = wrapPlaceholder && !isFilled;
 
   function handleChangeText(
     nextValue: string
@@ -66,13 +77,14 @@ export function AuthInput({
 
         <TextInput
           {...inputProps}
+          ref={inputRef}
           accessibilityLabel={inputProps.accessibilityLabel ?? label}
           value={value}
           onChangeText={handleChangeText}
           placeholder={
-            isFilled
+            isFilled || showWrappedPlaceholder
               ? undefined
-              : label
+              : placeholder
           }
           placeholderTextColor="#808080"
           secureTextEntry={
@@ -80,15 +92,18 @@ export function AuthInput({
             !isPasswordVisible
           }
           selectionColor="#000000"
-          onFocus={() =>
-            setIsFocused(true)
-          }
-          onBlur={() =>
-            setIsFocused(false)
-          }
+          onFocus={(event) => {
+            setIsFocused(true);
+            onFocus?.(event);
+          }}
+          onBlur={(event) => {
+            setIsFocused(false);
+            onBlur?.(event);
+          }}
           style={[
             styles.input,
             appearance === 'recovery' && !isFilled && styles.recoveryPlaceholder,
+            showWrappedPlaceholder && styles.inputWithWrappedPlaceholder,
 
             isFilled &&
               styles.inputFilled,
@@ -99,40 +114,48 @@ export function AuthInput({
             Boolean(error) &&
               styles.inputError,
 
-            isPasswordField &&
-              isFilled &&
-              styles.inputWithPasswordButton,
+            hasAccessory && styles.inputWithAccessory,
 
             style,
           ]}
         />
 
-        {isPasswordField &&
-        isFilled ? (
+        {showWrappedPlaceholder && (
+          <View pointerEvents="none" accessible={false} style={styles.wrappedPlaceholder}>
+            <Text accessible={false} style={styles.placeholderText}>{placeholder}</Text>
+          </View>
+        )}
+
+        {hasAccessory ? (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={
-              isPasswordVisible
+              !isPasswordField
+                ? 'Очистить поле'
+                : isPasswordVisible
                 ? 'Скрыть пароль'
                 : 'Показать пароль'
             }
             disabled={inputProps.editable === false}
-            accessibilityState={{ disabled: inputProps.editable === false, expanded: isPasswordVisible }}
-            onPress={() =>
-              setIsPasswordVisible(
-                (current) =>
-                  !current
-              )
-            }
+            accessibilityState={{ disabled: inputProps.editable === false, expanded: isPasswordField ? isPasswordVisible : undefined }}
+            onPress={() => {
+              if (isPasswordField) setIsPasswordVisible((current) => !current);
+              else {
+                handleChangeText('');
+                inputRef.current?.focus();
+              }
+            }}
             hitSlop={8}
             style={
               styles.passwordButton
             }
           >
             <Image
-              source={appearance === 'recovery'
-                ? require('../../../../assets/auth/recovery-show-password.svg')
-                : require('../../../../assets/landing/show-password.svg')}
+              source={!isPasswordField
+                ? require('../../../../assets/auth/email-clear.svg')
+                : appearance === 'recovery'
+                  ? require('../../../../assets/auth/recovery-show-password.svg')
+                  : require('../../../../assets/landing/show-password.svg')}
               style={
                 styles.passwordIcon
               }
@@ -195,9 +218,12 @@ const styles = StyleSheet.create({
     borderColor: '#d92d20',
   },
 
-  inputWithPasswordButton: {
+  inputWithAccessory: {
     paddingRight: 48,
   },
+  inputWithWrappedPlaceholder: { height: 72 },
+  wrappedPlaceholder: { ...StyleSheet.absoluteFill, paddingHorizontal: 16, justifyContent: 'center' },
+  placeholderText: { color: '#808080', fontFamily: 'Roboto_400Regular', fontSize: 16, lineHeight: 20 },
 
   label: {
     position: 'absolute',

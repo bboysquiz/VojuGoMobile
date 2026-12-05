@@ -2,14 +2,15 @@ import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
 import { ResponsiveGrid } from '../../../components/responsive-grid';
 import { AppModal } from '../../../components/app-modal';
+import { INVALID_EMAIL_MESSAGE, isValidEmail } from '../../../shared/lib/email';
+import { formatPhone } from '../../../shared/lib/phone';
+
+import { useState, type ReactNode } from 'react';
 
 import {
-  useEffect,
-  useState,
-} from 'react';
-
-import {
+  KeyboardAvoidingView,
   Linking,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -19,17 +20,15 @@ import {
 } from 'react-native';
 
 import {
-  clearAuthTokens,
-} from '../../../shared/api/auth-token-storage';
-
-import {
   logout,
+  type SelfResponse,
 } from '../../auth/api/auth.api';
 
-import {
-  getSelf,
-  updateProfile,
-} from '../api/profile.api';
+import { updateProfile } from '../api/profile.api';
+import { useCabinetEmail } from '../model/cabinet-email';
+import { CabinetEmailBanner, ProfileEmailVerifyButton } from './CabinetEmail';
+import { OrderStatusBadge } from './OrderStatusBadge';
+import { ProfileAccountDeletionRow, ProfileSupportRow } from './ProfileSheets';
 
 type Role =
   | 'customer'
@@ -43,28 +42,14 @@ export function ProfileScreen({
   role,
 }: Props) {
   const router = useRouter();
+  const { user, onProfileChange, verification, showSuccessToast } = useCabinetEmail();
 
-  const [name, setName] =
-    useState('');
-
-  const [city, setCity] =
-    useState('');
-
-  const [
-    companyName,
-    setCompanyName,
-  ] = useState('');
-
-  const [phone, setPhone] =
-    useState('');
-
-  const [
-    telegramLinked,
-    setTelegramLinked,
-  ] = useState(false);
-
-  const [loading, setLoading] =
-    useState(true);
+  const [editedName, setEditedName] = useState<string>();
+  const [editedCity, setEditedCity] = useState<string>();
+  const [editedEmail, setEditedEmail] = useState<{ baseline: SelfResponse | null; value: string }>();
+  const [emailError, setEmailError] = useState('');
+  const [loggingOut, setLoggingOut] = useState(false);
+  const [logoutError, setLogoutError] = useState('');
 
   const [saving, setSaving] =
     useState(false);
@@ -72,59 +57,29 @@ export function ProfileScreen({
   const [error, setError] =
     useState('');
 
-  const [success, setSuccess] =
-    useState('');
-
   const [
     logoutOpen,
     setLogoutOpen,
   ] = useState(false);
 
-  const title =
-    role === 'customer'
-      ? 'Профиль компании'
-      : 'Профиль';
-
-  useEffect(() => {
-    void loadProfile();
-  }, []);
-
-  async function loadProfile() {
-    setLoading(true);
-    setError('');
-
-    try {
-      const user = await getSelf();
-
-      setName(user.name ?? '');
-      setCity(user.city ?? '');
-
-      setCompanyName(
-        user.company_name ?? ''
-      );
-
-      setPhone(user.phone);
-
-      setTelegramLinked(
-        user.telegram_linked === true
-      );
-    } catch (currentError) {
-      setError(
-        currentError instanceof Error
-          ? currentError.message
-          : 'Не удалось загрузить профиль'
-      );
-    } finally {
-      setLoading(false);
-    }
-  }
+  const loading = user === null;
+  const name = editedName ?? user?.name ?? '';
+  const city = editedCity ?? user?.city ?? '';
+  const phone = user?.phone ?? '';
+  const savedEmail = user?.email?.trim() ?? '';
+  const email = editedEmail?.baseline === user ? editedEmail.value : savedEmail;
+  const emailConfirmed = savedEmail && email.trim() === savedEmail ? user?.email_confirmed : undefined;
+  const telegramLinked = user?.telegram_linked === true;
+  const saveDisabled = loading || saving || verification.busy;
 
   async function handleSave() {
+    if (saveDisabled) return;
     const normalizedName =
       name.trim();
 
     const normalizedCity =
       city.trim();
+    const normalizedEmail = email.trim();
 
     if (!normalizedName) {
       setError('Укажите имя');
@@ -136,29 +91,32 @@ export function ProfileScreen({
       return;
     }
 
+    if (normalizedEmail && !isValidEmail(normalizedEmail)) {
+      setEmailError(INVALID_EMAIL_MESSAGE);
+      return;
+    }
+
     setSaving(true);
     setError('');
-    setSuccess('');
 
     try {
-      const user =
+      const updatedProfile =
         await updateProfile({
           name: normalizedName,
           city: normalizedCity,
-          company_name:
-            companyName,
+          company_name: user?.company_name ?? '',
+          ...(normalizedEmail !== savedEmail
+            ? { email: normalizedEmail || null }
+            : {}),
         });
 
-      setName(user.name ?? '');
-      setCity(user.city ?? '');
+      onProfileChange(updatedProfile);
+      setEditedName(undefined);
+      setEditedCity(undefined);
+      setEditedEmail(undefined);
+      setEmailError('');
 
-      setCompanyName(
-        user.company_name ?? ''
-      );
-
-      setSuccess(
-        'Изменения сохранены'
-      );
+      showSuccessToast('Изменения сохранены');
     } catch (currentError) {
       setError(
         currentError instanceof Error
@@ -170,24 +128,156 @@ export function ProfileScreen({
     }
   }
 
-  async function handleLogout() {
+  function closeLogout() {
+    if (loggingOut) return;
     setLogoutOpen(false);
+    setLogoutError('');
+  }
 
+  async function handleLogout() {
+    if (loggingOut) return;
+    setLoggingOut(true);
+    setLogoutError('');
     try {
       await logout();
-    } finally {
-      await clearAuthTokens();
+      setLogoutOpen(false);
       router.replace('/');
+    } catch (cause) {
+      setLogoutError(cause instanceof Error ? cause.message : 'Не удалось выйти. Попробуйте снова.');
+    } finally {
+      setLoggingOut(false);
     }
   }
 
-  if (loading) {
+
+  const contractor = role === 'contractor';
+
+  if (loading && !contractor) {
     return (
       <View style={styles.state}>
-        <Text style={styles.stateText}>
-          Загружаем профиль…
-        </Text>
+        <Text style={styles.stateText}>Загружаем профиль…</Text>
       </View>
+    );
+  }
+
+  const fields = (
+    <ResponsiveGrid maxColumns={contractor ? 1 : 2}>
+      <ProfileField
+        label={contractor ? 'Имя или компания' : 'Имя или название'}
+        value={name}
+        editable={!saving}
+        onChangeText={(value) => {
+          setEditedName(value);
+          setError('');
+        }}
+      />
+      <ProfileField
+        label="Телефон"
+        value={contractor ? formatPhone(phone) : phone}
+        editable={false}
+      />
+      <View style={styles.emailGroup}>
+        <ProfileField
+          label="Электронная почта"
+          value={email}
+          keyboardType="email-address"
+          editable={!saveDisabled}
+          placeholder="Электронная почта"
+          accessory={typeof emailConfirmed === 'boolean' ? (
+            <OrderStatusBadge
+              label={emailConfirmed ? 'Подтверждена' : 'Не подтверждена'}
+              tone={emailConfirmed ? 'solid-green' : 'yellow'}
+            />
+          ) : null}
+          onChangeText={(value) => {
+            setEditedEmail({ baseline: user, value });
+            setEmailError('');
+            setError('');
+          }}
+        />
+        {emailError ? <Text accessibilityRole="alert" style={styles.error}>{emailError}</Text> : null}
+        {emailConfirmed === false ? <ProfileEmailVerifyButton disabled={saving} /> : null}
+      </View>
+      <ProfileField
+        label="Город"
+        value={city}
+        editable={!saving}
+        onChangeText={(value) => {
+          setEditedCity(value);
+          setError('');
+        }}
+      />
+    </ResponsiveGrid>
+  );
+  const feedback = error ? <Text style={styles.error}>{error}</Text> : null;
+  const saveButton = (
+    <Pressable
+      accessibilityRole="button"
+      disabled={saveDisabled}
+      onPress={handleSave}
+      style={({ pressed }) => [
+        styles.saveButton,
+        contractor && styles.personalDataSaveButton,
+        pressed && styles.buttonPressed,
+        saveDisabled && styles.buttonDisabled,
+      ]}
+    >
+      <Text style={styles.saveText}>
+        {saving ? 'Сохраняем…' : 'Сохранить изменения'}
+      </Text>
+    </Pressable>
+  );
+  const telegramButton = (
+    <Pressable style={styles.telegram} onPress={() => void Linking.openURL('https://t.me/vozugo_bot')}>
+      <View>
+        <Text style={styles.accountTitle}>Telegram-бот</Text>
+        {!telegramLinked ? <Text style={styles.accountSubtitle}>Не подключён</Text> : null}
+      </View>
+    </Pressable>
+  );
+
+  if (contractor) {
+    const android = Platform.OS === 'android';
+    return (
+      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.screen}>
+        <View style={[styles.personalDataHeader, android && styles.personalDataHeaderAndroid]}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Назад"
+            onPress={() => {
+              if (router.canGoBack()) router.back();
+              else router.replace('/cabinet/contractor/profile');
+            }}
+            style={styles.backButton}
+          >
+            <Image
+              source={android
+                ? require('../../../../assets/contractor-vehicle/back-android.svg')
+                : require('../../../../assets/contractor-vehicle/back-ios.svg')}
+              style={styles.navigationIcon}
+              contentFit="contain"
+            />
+          </Pressable>
+          <Text accessibilityRole="header" style={[styles.personalDataTitle, android && styles.personalDataTitleAndroid]}>
+            Личные данные
+          </Text>
+        </View>
+        {loading ? (
+          <View style={styles.state}>
+            <Text style={styles.stateText}>Загружаем профиль…</Text>
+          </View>
+        ) : (
+          <ScrollView style={styles.screen} contentContainerStyle={styles.personalDataContent} keyboardShouldPersistTaps="handled">
+            <CabinetEmailBanner profile disabled={saving} />
+            <View style={styles.personalDataCard}>
+              {fields}
+              {feedback}
+            </View>
+            <View style={styles.account}>{telegramButton}</View>
+          </ScrollView>
+        )}
+        <View style={styles.personalDataActionBar}>{saveButton}</View>
+      </KeyboardAvoidingView>
     );
   }
 
@@ -196,146 +286,29 @@ export function ProfileScreen({
       <ScrollView
         automaticallyAdjustKeyboardInsets
         style={styles.screen}
-        contentContainerStyle={
-          styles.content
-        }
+        contentContainerStyle={styles.content}
         keyboardShouldPersistTaps="handled"
       >
+        <CabinetEmailBanner profile disabled={saving} />
         <View style={styles.form}>
           <Image
-            source={require(
-              '../../../../assets/landing/hazard-stripe.svg'
-            )}
+            source={require('../../../../assets/landing/hazard-stripe.svg')}
             style={styles.hazard}
             contentFit="cover"
           />
-
-          <Text style={styles.title}>
-            {title}
-          </Text>
-
-          <ResponsiveGrid style={styles.fields}>
-            <ProfileField
-              label="Имя или название"
-              value={name}
-              onChangeText={(value) => {
-                setName(value);
-                setError('');
-                setSuccess('');
-              }}
-            />
-
-            <ProfileField
-              label="Телефон"
-              value={phone}
-              editable={false}
-            />
-
-            <ProfileField
-              label="Город"
-              value={city}
-              onChangeText={(value) => {
-                setCity(value);
-                setError('');
-                setSuccess('');
-              }}
-            />
-
-          </ResponsiveGrid>
-
-          {error ? (
-            <Text style={styles.error}>
-              {error}
-            </Text>
-          ) : null}
-
-          {success ? (
-            <Text style={styles.success}>
-              {success}
-            </Text>
-          ) : null}
-
-          <Pressable
-            disabled={saving}
-            onPress={handleSave}
-            style={({ pressed }) => [
-              styles.saveButton,
-
-              pressed &&
-                styles.buttonPressed,
-
-              saving &&
-                styles.buttonDisabled,
-            ]}
-          >
-            <Text
-              style={styles.saveText}
-            >
-              {saving
-                ? 'Сохраняем…'
-                : 'Сохранить изменения'}
-            </Text>
-          </Pressable>
+          <Text style={styles.title}>Профиль компании</Text>
+          {fields}
+          {feedback}
+          {saveButton}
         </View>
-
         <View style={styles.account}>
-          {role === 'contractor' ? (
-            <Pressable accessibilityRole="button" style={styles.navigationRow} onPress={() => router.navigate('/cabinet/contractor/vehicles')}>
-              <Image source={require('../../../../assets/navigation/nav-truck.svg')} style={styles.navigationIcon} contentFit="contain" />
-              <Text style={styles.accountTitle}>Моя техника</Text>
-            </Pressable>
-          ) : null}
-          <Pressable accessibilityRole="link" style={styles.navigationRow} onPress={() => void Linking.openURL('https://t.me/vozhugo')}>
-            <Image source={require('../../../../assets/navigation/support.svg')} style={styles.navigationIcon} contentFit="contain" />
-            <Text style={styles.accountTitle}>Поддержка</Text>
-          </Pressable>
-          <Pressable accessibilityRole="link" style={styles.navigationRow} onPress={() => void Linking.openURL('mailto:info@vozhugo.ru')}>
-            <Image source={require('../../../../assets/navigation/mail.svg')} style={styles.navigationIcon} contentFit="contain" />
-            <Text style={styles.accountTitle}>info@vozhugo.ru</Text>
-          </Pressable>
+          <ProfileSupportRow />
+          <ProfileAccountDeletionRow />
         </View>
-
         <View style={styles.account}>
-          <Pressable
-            style={styles.telegram}
-            onPress={() =>
-              void Linking.openURL(
-                'https://t.me/vozugo_bot'
-              )
-            }
-          >
-            <View>
-              <Text
-                style={
-                  styles.accountTitle
-                }
-              >
-                Telegram-бот
-              </Text>
-
-              {!telegramLinked ? (
-                <Text
-                  style={
-                    styles.accountSubtitle
-                  }
-                >
-                  Не подключён
-                </Text>
-              ) : null}
-            </View>
-          </Pressable>
-
-          <Pressable
-            style={styles.logout}
-            onPress={() =>
-              setLogoutOpen(true)
-            }
-          >
-            <Text
-              style={styles.logoutText}
-            >
-              Выйти
-            </Text>
+          {telegramButton}
+          <Pressable style={styles.logout} onPress={() => setLogoutOpen(true)}>
+            <Text style={styles.logoutText}>Выйти</Text>
           </Pressable>
         </View>
       </ScrollView>
@@ -344,9 +317,7 @@ export function ProfileScreen({
         visible={logoutOpen}
         dismissOnBackdrop
         animationType="fade"
-        onRequestClose={() =>
-          setLogoutOpen(false)
-        }
+        onRequestClose={closeLogout}
       >
             <Text
               style={styles.modalTitle}
@@ -365,6 +336,8 @@ export function ProfileScreen({
               заявки.
             </Text>
 
+            {logoutError ? <Text accessibilityLiveRegion="polite" style={styles.error}>{logoutError}</Text> : null}
+
             <View
               style={styles.modalActions}
             >
@@ -372,9 +345,8 @@ export function ProfileScreen({
                 style={
                   styles.modalCancel
                 }
-                onPress={() =>
-                  setLogoutOpen(false)
-                }
+                disabled={loggingOut}
+                onPress={closeLogout}
               >
                 <Text>
                   Отмена
@@ -385,9 +357,8 @@ export function ProfileScreen({
                 style={
                   styles.modalConfirm
                 }
-                onPress={
-                  handleLogout
-                }
+                disabled={loggingOut}
+                onPress={() => void handleLogout()}
               >
                 <Text
                   style={
@@ -408,6 +379,8 @@ interface ProfileFieldProps {
   value: string;
   editable?: boolean;
   placeholder?: string;
+  keyboardType?: 'email-address';
+  accessory?: ReactNode;
   onChangeText?: (
     value: string
   ) => void;
@@ -418,28 +391,45 @@ function ProfileField({
   value,
   editable = true,
   placeholder,
+  keyboardType,
+  accessory,
   onChangeText,
 }: ProfileFieldProps) {
+  const showLabel = !placeholder || value.length > 0;
   return (
     <View style={styles.field}>
-      <Text style={styles.label}>
-        {label}
-      </Text>
-
-      <TextInput
-        value={value}
-        editable={editable}
-        placeholder={placeholder}
-        placeholderTextColor="#808080"
-        onChangeText={onChangeText}
-        style={styles.input}
-      />
+      <View style={styles.fieldControl}>
+        {showLabel && <Text numberOfLines={1} style={styles.label}>{label}</Text>}
+        <TextInput
+          accessibilityLabel={label}
+          value={value}
+          editable={editable}
+          placeholder={placeholder}
+          placeholderTextColor="#808080"
+          keyboardType={keyboardType}
+          autoCapitalize={keyboardType === 'email-address' ? 'none' : undefined}
+          autoComplete={keyboardType === 'email-address' ? 'email' : undefined}
+          autoCorrect={keyboardType === 'email-address' ? false : undefined}
+          textContentType={keyboardType === 'email-address' ? 'emailAddress' : undefined}
+          onChangeText={onChangeText}
+          style={[styles.input, !showLabel && styles.inputWithoutLabel, Boolean(accessory) && styles.inputWithAccessory]}
+        />
+      </View>
+      {accessory ? <View style={styles.fieldAccessory}>{accessory}</View> : null}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  navigationRow: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 12 },
+  personalDataHeader: { height: 56, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8 },
+  personalDataHeaderAndroid: { height: 64 },
+  backButton: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
+  personalDataTitle: { flex: 1, marginRight: 48, color: '#191919', fontFamily: 'Roboto_500Medium', fontSize: 18, lineHeight: 24, textAlign: 'center', includeFontPadding: false },
+  personalDataTitleAndroid: { marginRight: 0, textAlign: 'left' },
+  personalDataContent: { paddingHorizontal: 16, paddingTop: 8, paddingBottom: 24, gap: 24 },
+  personalDataCard: { backgroundColor: '#ffffff', borderRadius: 12, padding: 16, gap: 16 },
+  personalDataActionBar: { minHeight: 80, borderTopWidth: 1, borderTopColor: '#c5c4bc', paddingHorizontal: 16, paddingVertical: 11.5 },
+  personalDataSaveButton: { height: 56, borderRadius: 12 },
   navigationIcon: { width: 24, height: 24 },
   screen: {
     flex: 1,
@@ -505,12 +495,8 @@ const styles = StyleSheet.create({
     includeFontPadding: false,
   },
 
-  fields: {
-    gap: 16,
-  },
-
   field: {
-    position: 'relative',
+    flexDirection: 'row',
 
     height: 48,
 
@@ -519,6 +505,9 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     backgroundColor: '#f1f1f1',
   },
+  fieldControl: { flex: 1, minWidth: 0 },
+  fieldAccessory: { flexShrink: 1, alignSelf: 'center', paddingRight: 16 },
+  emailGroup: { gap: 8 },
 
   label: {
     position: 'absolute',
@@ -527,6 +516,7 @@ const styles = StyleSheet.create({
 
     top: 6,
     left: 16,
+    right: 4,
 
     color: '#808080',
 
@@ -552,16 +542,11 @@ const styles = StyleSheet.create({
 
     includeFontPadding: false,
   },
+  inputWithoutLabel: { paddingTop: 0, paddingBottom: 0, textAlignVertical: 'center' },
+  inputWithAccessory: { paddingRight: 8 },
 
   error: {
     color: '#8a2f22',
-
-    fontFamily: 'Roboto_400Regular',
-    fontSize: 12,
-  },
-
-  success: {
-    color: '#1f5c3a',
 
     fontFamily: 'Roboto_400Regular',
     fontSize: 12,

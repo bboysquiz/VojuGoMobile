@@ -15,7 +15,18 @@ import {
   type OrderCustomerContact,
   type VehicleType,
   type VehicleTypeOption,
+  type VehiclePublishValidation,
 } from '../model/contractor.types';
+
+export {
+  getVehiclePhotoChanges,
+  getVehiclePhotoChangeURL,
+  getVehiclePhotos,
+  getVehiclePhotoURL,
+  submitVehiclePhotoChanges,
+  uploadVehiclePhoto,
+  withdrawVehiclePhotoChanges,
+} from './vehicle-photos.api';
 
 interface VehicleTypeApiItem {
   id: string;
@@ -60,66 +71,73 @@ export async function getVehicleTypes(): Promise<
   }));
 }
 
-export function getContractorVehicles() {
-  return apiRequest<ContractorVehicle[]>(
-    '/vehicles',
-    {
-      method: 'GET',
-    }
-  );
+type VehicleResponse = Omit<ContractorVehicle, 'properties'> & {
+  properties?: ContractorVehicle['properties'] | null;
+};
+
+function normalizeVehicle(vehicle: VehicleResponse): ContractorVehicle {
+  return { ...vehicle, properties: vehicle.properties ?? {} };
 }
 
-export function getContractorVehicle(
-  vehicleId: string
+function vehiclePath(vehicleId: string) {
+  return `/vehicles/${encodeURIComponent(vehicleId)}`;
+}
+
+export async function getContractorVehicles(signal?: AbortSignal) {
+  const vehicles = await apiRequest<VehicleResponse[]>('/vehicles', { method: 'GET', signal });
+  return vehicles.map(normalizeVehicle);
+}
+
+export async function getContractorVehicle(vehicleId: string, signal?: AbortSignal) {
+  return normalizeVehicle(await apiRequest<VehicleResponse>(vehiclePath(vehicleId), { method: 'GET', signal }));
+}
+
+export async function createContractorVehicle(
+  payload: CreateContractorVehicleRequest,
+  signal?: AbortSignal,
 ) {
-  return apiRequest<ContractorVehicle>(
-    `/vehicles/${encodeURIComponent(
-      vehicleId
-    )}`,
-    {
-      method: 'GET',
-    }
-  );
+  return normalizeVehicle(await apiRequest<VehicleResponse>('/vehicles', {
+    method: 'POST', body: payload, signal,
+  }));
 }
 
-export function createContractorVehicle(
-  payload: CreateContractorVehicleRequest
-) {
-  return apiRequest<ContractorVehicle>(
-    '/vehicles',
-    {
-      method: 'POST',
-      body: payload,
-    }
-  );
-}
-
-export function updateContractorVehicle(
+export async function updateContractorVehicle(
   vehicleId: string,
-  payload: CreateContractorVehicleRequest
+  payload: CreateContractorVehicleRequest,
+  signal?: AbortSignal,
 ) {
-  return apiRequest<ContractorVehicle>(
-    `/vehicles/${encodeURIComponent(
-      vehicleId
-    )}`,
-    {
-      method: 'PUT',
-      body: payload,
-    }
-  );
+  return normalizeVehicle(await apiRequest<VehicleResponse>(vehiclePath(vehicleId), {
+    method: 'PUT', body: payload, signal,
+  }));
 }
 
-export function deleteContractorVehicle(
-  vehicleId: string
+export async function publishContractorVehicle(
+  payload: CreateContractorVehicleRequest & { vehicle_id?: string },
+  signal?: AbortSignal,
 ) {
-  return apiRequest<void>(
-    `/vehicles/${encodeURIComponent(
-      vehicleId
-    )}`,
-    {
-      method: 'DELETE',
-    }
-  );
+  return normalizeVehicle(await apiRequest<VehicleResponse>('/vehicles/publish', {
+    method: 'POST', body: payload, signal,
+  }));
+}
+
+export function readVehiclePublishValidation(error: unknown): VehiclePublishValidation | null {
+  if (!(error instanceof ApiError) || error.status !== 400 || !error.details || typeof error.details !== 'object') {
+    return null;
+  }
+  const { vehicle_id, errors } = error.details as Partial<VehiclePublishValidation>;
+  if (typeof vehicle_id !== 'string' || !Array.isArray(errors) ||
+    !errors.every((entry) => entry && typeof entry.field === 'string' && typeof entry.message === 'string')) {
+    return null;
+  }
+  return { vehicle_id, errors };
+}
+
+export async function unpublishContractorVehicle(vehicleId: string, signal?: AbortSignal) {
+  return normalizeVehicle(await apiRequest<VehicleResponse>(`${vehiclePath(vehicleId)}/unpublish`, { method: 'POST', signal }));
+}
+
+export function deleteContractorVehicle(vehicleId: string, signal?: AbortSignal) {
+  return apiRequest<void>(vehiclePath(vehicleId), { method: 'DELETE', signal });
 }
 
 export async function getAllAvailableOrders(

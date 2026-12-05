@@ -5,6 +5,7 @@ import {
 } from '@expo-google-fonts/roboto';
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
+import { OrderPushNavigation } from '../features/notifications/components/OrderPushNavigation';
 
 export default function RootLayout() {
   const [fontsLoaded] = useFonts({
@@ -28,6 +29,7 @@ export default function RootLayout() {
           },
         }}
       />
+      <OrderPushNavigation />
     </>
   );
 }

@@ -5,13 +5,9 @@ import {
   useRouter,
 } from 'expo-router';
 
-import {
-  useEffect,
-  useState,
-} from 'react';
+import { useState } from 'react';
 
 import {
-  Alert,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -28,6 +24,9 @@ import { ResponsiveGrid } from '../components/responsive-grid';
 import { useResponsiveLayout } from '../hooks/use-responsive-layout';
 
 import { AuthInput } from '../features/auth/components/AuthInput';
+import { AuthSubmitButton } from '../features/auth/components/AuthSubmitButton';
+import { ApiError } from '../shared/api/http';
+import { INVALID_EMAIL_MESSAGE, isValidEmail } from '../shared/lib/email';
 
 import {
   isValidPhone,
@@ -38,6 +37,8 @@ type UserRole =
   | 'customer'
   | 'contractor';
 
+const emailLabel = 'Электронная почта (необязательно)';
+
 export default function SignUpScreen() {
   const router = useRouter();
   const { isLandscape } = useResponsiveLayout();
@@ -46,14 +47,18 @@ export default function SignUpScreen() {
     role?: string;
   }>();
 
-  const [role, setRole] =
-    useState<UserRole>('customer');
+  const role = params.role === 'contractor' ? 'contractor' : 'customer';
 
   const [identity, setIdentity] =
     useState('');
 
   const [phone, setPhone] =
     useState('');
+
+  const [email, setEmail] = useState('');
+  const [emailError, setEmailError] = useState('');
+  const [registrationError, setRegistrationError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
 
   const [password, setPassword] =
     useState('');
@@ -93,14 +98,6 @@ export default function SignUpScreen() {
     setTermsError,
   ] = useState('');
 
-  useEffect(() => {
-    setRole(
-      params.role === 'contractor'
-        ? 'contractor'
-        : 'customer'
-    );
-  }, [params.role]);
-
   const pageTitle =
     role === 'customer'
       ? 'Регистрация для поиска техники'
@@ -114,7 +111,7 @@ export default function SignUpScreen() {
   function selectRole(
     nextRole: UserRole
   ) {
-    setRole(nextRole);
+    router.setParams({ role: nextRole });
   }
 
   function handleIdentityChange(
@@ -141,6 +138,13 @@ export default function SignUpScreen() {
     setPasswordError('');
   }
 
+  function validateEmail() {
+    const address = email.trim();
+    const message = address && !isValidEmail(address) ? INVALID_EMAIL_MESSAGE : '';
+    setEmailError(message);
+    return !message;
+  }
+
   function handlePasswordConfirmationChange(
     value: string
   ) {
@@ -158,6 +162,8 @@ export default function SignUpScreen() {
   }
 
   async function handleRegistration() {
+    if (submitting) return;
+    setRegistrationError('');
     setIdentityError('');
     setPhoneError('');
     setPasswordError('');
@@ -170,7 +176,8 @@ export default function SignUpScreen() {
     const normalizedPhone =
       phone.trim();
 
-    let hasError = false;
+    const normalizedEmail = email.trim();
+    let hasError = !validateEmail();
 
     if (!normalizedIdentity) {
       setIdentityError(
@@ -229,6 +236,7 @@ export default function SignUpScreen() {
       return;
     }
 
+    setSubmitting(true);
     try {
       await register({
         phone: normalizedPhone,
@@ -237,16 +245,17 @@ export default function SignUpScreen() {
         name: normalizedIdentity,
         company_name:
           normalizedIdentity,
+        ...(normalizedEmail ? { email: normalizedEmail } : {}),
       });
     } catch (error) {
-      Alert.alert(
-        'Не удалось зарегистрироваться',
-        error instanceof Error
-          ? error.message
-          : 'Попробуйте снова'
-      );
-
+      if (normalizedEmail && error instanceof ApiError && /email|e-mail|почт/i.test(`${error.code} ${error.message}`)) {
+        setEmailError(error.status === 409 ? 'Эта электронная почта уже используется' : error.message);
+      } else {
+        setRegistrationError(error instanceof Error ? error.message : 'Не удалось зарегистрироваться');
+      }
       return;
+    } finally {
+      setSubmitting(false);
     }
 
     router.push({
@@ -410,6 +419,28 @@ export default function SignUpScreen() {
                 />
 
                 <AuthInput
+                  label={emailLabel}
+                  placeholder={'Электронная почта\n(необязательно)'}
+                  value={email}
+                  onChangeText={(value) => {
+                    setEmail(value);
+                    setEmailError('');
+                    setRegistrationError('');
+                  }}
+                  error={emailError}
+                  editable={!submitting}
+                  keyboardType="email-address"
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  autoComplete="email"
+                  textContentType="emailAddress"
+                  returnKeyType="next"
+                  onBlur={() => { if (!emailError) validateEmail(); }}
+                  clearable
+                  wrapPlaceholder
+                />
+
+                <AuthInput
                   label="Пароль"
                   value={password}
                   onChangeText={
@@ -524,28 +555,12 @@ export default function SignUpScreen() {
                 ) : null}
               </View>
 
-              <Pressable
-                accessibilityRole="button"
-                onPress={
-                  handleRegistration
-                }
-                style={({
-                  pressed,
-                }) => [
-                  styles.submitButton,
-
-                  pressed &&
-                    styles.submitButtonPressed,
-                ]}
-              >
-                <Text
-                  style={
-                    styles.submitButtonText
-                  }
-                >
-                  Зарегистрироваться
-                </Text>
-              </Pressable>
+              <View style={styles.submit}>
+                {registrationError ? (
+                  <Text accessibilityRole="alert" style={styles.termsError}>{registrationError}</Text>
+                ) : null}
+                <AuthSubmitButton label="Зарегистрироваться" busy={submitting} onPress={handleRegistration} />
+              </View>
 
               <View
                 style={styles.footer}
@@ -807,34 +822,7 @@ const styles =
       includeFontPadding: false,
     },
 
-    submitButton: {
-      width: '100%',
-      height: 48,
-
-      alignItems: 'center',
-      justifyContent: 'center',
-
-      marginTop: 24,
-
-      borderRadius: 12,
-      backgroundColor: '#000000',
-    },
-
-    submitButtonPressed: {
-      opacity: 0.8,
-    },
-
-    submitButtonText: {
-      color: '#ffffff',
-
-      fontFamily:
-        'Roboto_500Medium',
-
-      fontSize: 14,
-      lineHeight: 18,
-
-      includeFontPadding: false,
-    },
+    submit: { width: '100%', marginTop: 24, gap: 8 },
 
     footer: {
       width: '100%',

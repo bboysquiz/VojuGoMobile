@@ -40,20 +40,22 @@ function Loader() {
 export function AuthSubmitButton({
   label,
   busy = false,
+  disabled = false,
   onPress,
 }: {
   label: string;
   busy?: boolean;
+  disabled?: boolean;
   onPress: () => void;
 }) {
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
-      accessibilityState={{ busy, disabled: busy }}
-      disabled={busy}
+      accessibilityState={{ busy, disabled: busy || disabled }}
+      disabled={busy || disabled}
       onPress={onPress}
-      style={({ pressed }) => [styles.button, pressed && styles.pressed]}
+      style={({ pressed }) => [styles.button, (pressed || (disabled && !busy)) && styles.pressed]}
     >
       {busy ? <Loader /> : <Text style={styles.label}>{label}</Text>}
     </Pressable>

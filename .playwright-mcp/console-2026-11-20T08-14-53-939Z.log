@@ -1,0 +1,3 @@
+[     327ms] [ERROR] Failed to load resource: the server responded with a status of 404 () @ https://chatgpt.com/favicon.ico:1
+[    2462ms] [ERROR] Failed to load resource: the server responded with a status of 404 (Not Found) @ http://170.168.10.43:8080/favicon.ico:1
+[    2466ms] [LOG] JSON Formatter: Type "json" to inspect @ chrome-extension://bcjindcccaagfpapjjmafapmmgkkhgoa/set-json-global.js:1

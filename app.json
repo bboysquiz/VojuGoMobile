@@ -13,6 +13,7 @@
     },
     "android": {
       "package": "ru.vozhugo.mobile",
+      "googleServicesFile": "./google-services.json",
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
@@ -27,6 +28,7 @@
     },
     "plugins": [
       "expo-router",
+      ["expo-notifications", { "defaultChannel": "default" }],
       [
         "expo-splash-screen",
         {
@@ -36,6 +38,14 @@
         }
       ],
       "expo-image",
+      [
+        "expo-image-picker",
+        {
+          "cameraPermission": "Вожуго использует камеру для фотографий техники и СТС.",
+          "photosPermission": "Вожуго использует фотогалерею для выбора фотографий техники и СТС.",
+          "microphonePermission": false
+        }
+      ],
       "expo-font",
       "expo-secure-store"
     ],
