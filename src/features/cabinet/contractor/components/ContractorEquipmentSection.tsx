@@ -16,6 +16,8 @@ import {
 } from '../model/contractor.types';
 import { EquipmentPassport, EquipmentRow } from './EquipmentPassport';
 import { ProfileConfirmSheet } from '../../components/ProfileSheets';
+import { useCabinetEmail } from '../../model/cabinet-email';
+import { deleteVehicleDraft, getDraftPhotoSlots, listVehicleDrafts, type VehicleDraft } from '../model/vehicle-drafts';
 
 interface FleetItem {
   vehicle: ContractorVehicle;
@@ -54,7 +56,7 @@ function underReview({ publication_status }: ContractorVehicle) {
   );
 }
 
-function draftSteps({ vehicle, slots }: FleetItem) {
+function draftSteps(vehicle: Pick<FleetItem['vehicle'], 'properties' | 'model' | 'license_plate'>, slots?: VehiclePhotoSlot[]) {
   const { properties } = vehicle;
   const characteristicsComplete =
     Boolean(properties.type) &&
@@ -152,10 +154,14 @@ function ViewToggle({
 
 export function ContractorEquipmentSection() {
   const router = useRouter();
+  const { user, offline, retryConnection } = useCabinetEmail();
+  const accountId = user?.id;
   const [layout, setLayout] = useState<Layout>('cards');
   const [state, setState] = useState<FleetState>({ status: 'loading' });
+  const [localDrafts, setLocalDrafts] = useState<VehicleDraft[]>([]);
+  const [localError, setLocalError] = useState('');
   const request = useRef<AbortController | null>(null);
-  const [deleteDraftId, setDeleteDraftId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{ local: VehicleDraft } | { serverId: string } | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState('');
 
@@ -163,8 +169,20 @@ export function ContractorEquipmentSection() {
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
+    if (offline) {
+      setState({ status: 'error', message: 'Список техники появится, когда вернётся связь' });
+      return;
+    }
+    const timeout = setTimeout(() => {
+      if (controller.signal.aborted) return;
+      controller.abort();
+      setState({
+        status: 'error', message: 'Не удалось загрузить список техники',
+      });
+    }, 12000);
     try {
       const vehicles = await getContractorVehicles(controller.signal);
+      clearTimeout(timeout);
       if (controller.signal.aborted) return;
       setState({
         status: 'ready',
@@ -213,17 +231,29 @@ export function ContractorEquipmentSection() {
               ? error.message
               : 'Не удалось загрузить технику',
         });
+    } finally {
+      clearTimeout(timeout);
     }
-  }, []);
+  }, [offline]);
 
   useFocusEffect(
     useCallback(() => {
+      try {
+        setLocalDrafts(accountId ? listVehicleDrafts(accountId) : []);
+        setLocalError('');
+      } catch {
+        setLocalError('Не удалось открыть черновики на устройстве');
+      }
       void load();
       return () => request.current?.abort();
-    }, [load]),
+    }, [accountId, load]),
   );
 
-  const add = () => router.navigate('/cabinet/contractor/vehicles/new');
+  const accountDrafts = localDrafts.filter((draft) => draft.accountId === accountId);
+  const openDraft = (draftId: string) => router.push({
+    pathname: '/cabinet/contractor/vehicles/new', params: { draftId },
+  });
+  const add = () => router.push('/cabinet/contractor/vehicles/new');
   const edit = (vehicleId: string) =>
     router.navigate({
       pathname: '/cabinet/contractor/vehicles/[vehicleId]/edit',
@@ -236,22 +266,22 @@ export function ContractorEquipmentSection() {
     });
 
   async function deleteDraft() {
-    if (!deleteDraftId || deleting) return;
+    if (!deleteTarget || deleting) return;
     setDeleting(true);
     setDeleteError('');
     try {
-      await deleteContractorVehicle(deleteDraftId);
-      setState((current) =>
-        current.status === 'ready'
-          ? {
-              status: 'ready',
-              items: current.items.filter(
-                ({ vehicle }) => vehicle.id !== deleteDraftId,
-              ),
-            }
-          : current,
-      );
-      setDeleteDraftId(null);
+      if ('local' in deleteTarget) {
+        const draft = deleteTarget.local;
+        deleteVehicleDraft(draft);
+        setLocalDrafts((current) => current.filter(({ id }) => id !== draft.id));
+      } else {
+        const { serverId } = deleteTarget;
+        await deleteContractorVehicle(serverId);
+        setState((current) => current.status === 'ready'
+          ? { status: 'ready', items: current.items.filter(({ vehicle }) => vehicle.id !== serverId) }
+          : current);
+      }
+      setDeleteTarget(null);
     } catch (error) {
       setDeleteError(
         error instanceof Error ? error.message : 'Не удалось удалить черновик',
@@ -261,88 +291,40 @@ export function ContractorEquipmentSection() {
     }
   }
 
-  if (state.status === 'loading') return <EquipmentSkeleton />;
-  if (state.status === 'error')
-    return (
-      <View style={styles.stack}>
-        <Text style={styles.heading}>Моя техника</Text>
-        <Text accessibilityRole="alert" style={styles.description}>
-          {state.message}
-        </Text>
-        <Pressable
-          accessibilityRole="button"
-          style={styles.resumeButton}
-          onPress={() => {
-            setState({ status: 'loading' });
-            void load();
-          }}
-        >
-          <Text style={styles.resumeLabel}>Попробовать ещё раз</Text>
-        </Pressable>
-      </View>
-    );
-
-  const drafts = state.items.filter(
-    ({ vehicle }) =>
-      vehicle.publication_status === 'draft' && !wasRejected(vehicle),
+  const items = state.status === 'ready' ? state.items : [];
+  const linkedIds = new Set(accountDrafts.map(({ server }) => server?.vehicle.id));
+  const drafts = items.filter(
+    ({ vehicle }) => vehicle.publication_status === 'draft' && !wasRejected(vehicle) && !linkedIds.has(vehicle.id),
   );
-  const review = state.items.filter(
+  const review = items.filter(
     ({ vehicle }) => underReview(vehicle) || wasRejected(vehicle),
   );
-  const published = state.items.filter(
+  const published = items.filter(
     ({ vehicle }) => vehicle.publication_status === 'published',
   );
 
   return (
     <View style={styles.stack}>
-      {drafts.map((item) => {
-        const steps = draftSteps(item);
-        const currentStep = steps.indexOf(false);
+      {!!localError && <Text accessibilityRole="alert" style={styles.description}>{localError}</Text>}
+      {accountDrafts.map((draft) => {
+        const title = [draft.form.model.trim(), draft.form.license_plate.trim()].filter(Boolean).join(' · ');
+        const steps = draftSteps({ ...draft.form, properties: { ...draft.form.properties,
+          type: draft.form.properties.type || undefined } }, getDraftPhotoSlots(draft));
         return (
-          <View key={item.vehicle.id} style={styles.draft}>
-            <Text style={styles.actionLabel}>
-              Вы не закончили добавление техники
-            </Text>
-            <View style={styles.progress}>
-              <View style={styles.progressLabels}>
-                <Text style={styles.actionLabel}>Данные для проверки</Text>
-                <Text style={styles.actionLabel}>
-                  {steps.filter(Boolean).length} из 4
-                </Text>
-              </View>
-              <View style={styles.segments}>
-                {steps.map((done, index) => (
-                  <View
-                    key={index}
-                    style={[
-                      styles.segment,
-                      done && styles.segmentDone,
-                      index === currentStep && styles.segmentCurrent,
-                    ]}
-                  />
-                ))}
-              </View>
-            </View>
-            <Pressable
-              accessibilityRole="button"
-              style={styles.resumeButton}
-              onPress={() => edit(item.vehicle.id)}
-            >
-              <Text style={styles.resumeLabel}>Продолжить заполнение</Text>
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              hitSlop={8}
-              onPress={() => {
-                setDeleteError('');
-                setDeleteDraftId(item.vehicle.id);
-              }}
-            >
-              <Text style={[styles.description, styles.center]}>
-                Удалить черновик
-              </Text>
-            </Pressable>
-          </View>
+          <DraftCard key={`local-${draft.id}`} title={title} local steps={steps}
+            onResume={() => openDraft(draft.id)} onDelete={() => {
+              setDeleteError('');
+              setDeleteTarget({ local: draft });
+            }} />
+        );
+      })}
+      {drafts.map((item) => {
+        return (
+          <DraftCard key={item.vehicle.id} title={[item.vehicle.model, item.vehicle.license_plate].filter(Boolean).join(' · ')}
+            steps={draftSteps(item.vehicle, item.slots)} onResume={() => edit(item.vehicle.id)} onDelete={() => {
+              setDeleteError('');
+              setDeleteTarget({ serverId: item.vehicle.id });
+            }} />
         );
       })}
       {review.length > 0 ? (
@@ -394,7 +376,27 @@ export function ContractorEquipmentSection() {
           <ViewToggle layout={layout} onChange={setLayout} />
         ) : null}
       </View>
-      {published.length === 0 ? (
+      {state.status === 'loading' ? (
+        <>
+          {accountId && <AddEquipmentButton onPress={add} />}
+          <EquipmentSkeleton />
+        </>
+      ) : state.status === 'error' ? (
+        <>
+          <Text accessibilityRole="alert" style={styles.description}>{state.message}</Text>
+          {accountId && <AddEquipmentButton onPress={add} />}
+          <Pressable accessibilityRole="button" style={styles.resumeButton} onPress={() => {
+            if (offline) {
+              retryConnection();
+              return;
+            }
+            setState({ status: 'loading' });
+            void load();
+          }}>
+            <Text style={styles.resumeLabel}>Попробовать ещё раз</Text>
+          </Pressable>
+        </>
+      ) : published.length === 0 ? (
         <View style={styles.empty}>
           <Image
             source={assets.empty}
@@ -446,19 +448,55 @@ export function ContractorEquipmentSection() {
           )}
         </>
       )}
-      {deleteDraftId ? (
+      {deleteTarget ? (
         <ProfileConfirmSheet
           title="Удалить черновик?"
-          description="Удалить черновик техники вместе с добавленными фотографиями?"
+          description={'local' in deleteTarget
+            ? 'Удалить сохранённые на этом устройстве данные и фотографии?'
+            : 'Удалить черновик техники вместе с добавленными фотографиями?'}
           confirmLabel={deleting ? 'Удаляем…' : 'Удалить'}
           busy={deleting}
           error={deleteError}
           onClose={() => {
-            if (!deleting) setDeleteDraftId(null);
+            if (!deleting) setDeleteTarget(null);
           }}
           onConfirm={() => void deleteDraft()}
         />
       ) : null}
+    </View>
+  );
+}
+
+function DraftCard({ title, local, steps, onResume, onDelete }: {
+  title: string;
+  local?: boolean;
+  steps: boolean[];
+  onResume: () => void;
+  onDelete: () => void;
+}) {
+  const currentStep = steps.indexOf(false);
+  return (
+    <View style={styles.draft}>
+      <Text style={styles.actionLabel}>{title || 'Вы не закончили добавление техники'}</Text>
+      {local && <Text style={styles.description}>Сохранено на устройстве</Text>}
+      <View style={styles.progress}>
+        <View style={styles.progressLabels}>
+          <Text style={styles.actionLabel}>Данные для проверки</Text>
+          <Text style={styles.actionLabel}>{steps.filter(Boolean).length} из 4</Text>
+        </View>
+        <View style={styles.segments}>
+          {steps.map((done, index) => (
+            <View key={index} style={[styles.segment, done && styles.segmentDone,
+              index === currentStep && styles.segmentCurrent]} />
+          ))}
+        </View>
+      </View>
+      <Pressable accessibilityRole="button" style={styles.resumeButton} onPress={onResume}>
+        <Text style={styles.resumeLabel}>Продолжить заполнение</Text>
+      </Pressable>
+      <Pressable accessibilityRole="button" hitSlop={8} onPress={onDelete}>
+        <Text style={[styles.description, styles.center]}>Удалить черновик</Text>
+      </Pressable>
     </View>
   );
 }

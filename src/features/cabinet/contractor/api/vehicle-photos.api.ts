@@ -73,6 +73,7 @@ function pauseBeforePolling(signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     function abort() {
       clearTimeout(timer);
+      signal?.removeEventListener('abort', abort);
       const error = new Error('Загрузка отменена');
       error.name = 'AbortError';
       reject(error);
@@ -102,11 +103,34 @@ async function waitForVehiclePhotoUpload(
   return state;
 }
 
+export async function resumeVehiclePhotoUpload(vehicleId: string, uploadId: string, signal?: AbortSignal) {
+  let state = await getVehiclePhotoUpload(vehicleId, uploadId, signal).catch((error: unknown) => {
+    if (error instanceof ApiError && error.status === 404) return null;
+    throw error;
+  });
+  if (!state) return null;
+  if (state.status === 'pending') {
+    state = await completeVehiclePhotoUpload(vehicleId, uploadId, signal);
+  }
+  while (state.status === 'pending' || state.status === 'processing') {
+    await pauseBeforePolling(signal);
+    state = await getVehiclePhotoUpload(vehicleId, uploadId, signal);
+  }
+  return state.status === 'attached' ? state : null;
+}
+
+function completeVehiclePhotoUpload(vehicleId: string, uploadId: string, signal?: AbortSignal) {
+  return apiRequest<VehiclePhotoUploadState>(`${uploadPath(vehicleId, uploadId)}/complete`, {
+    method: 'POST', signal,
+  });
+}
+
 export async function uploadVehiclePhoto(
   vehicleId: string,
   slot: VehiclePhotoSlot,
   photo: VehiclePhotoFile,
   signal?: AbortSignal,
+  onTransferred?: (uploadId: string) => void,
 ): Promise<VehiclePhotoUploadState> {
   let file = Platform.OS === 'web' ? photo.file : new NativeFile(photo.uri);
   const type = file?.type ?? photo.type;
@@ -147,18 +171,17 @@ export async function uploadVehiclePhoto(
     if (!response.ok) {
       throw new ApiError('Не удалось загрузить фотографию', 'photo_transfer_failed', response.status);
     }
+    onTransferred?.(session.upload_id);
   } catch (error) {
     // Free the slot when the file did not reach storage.
     try {
-      await cancelVehiclePhotoUpload(vehicleId, session.upload_id);
+      await cancelVehiclePhotoUpload(vehicleId, session.upload_id, signal);
     } catch {
       // Preserve the original failure instead of masking it with cleanup failure.
     }
     throw error;
   }
 
-  const state = await apiRequest<VehiclePhotoUploadState>(`${uploadPath(vehicleId, session.upload_id)}/complete`, {
-    method: 'POST', signal,
-  });
+  const state = await completeVehiclePhotoUpload(vehicleId, session.upload_id, signal);
   return waitForVehiclePhotoUpload(vehicleId, state, signal);
 }

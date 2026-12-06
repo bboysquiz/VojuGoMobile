@@ -1,5 +1,7 @@
+import { useLocalSearchParams } from 'expo-router';
 import { VehicleEditorScreen } from '../../../../features/cabinet/contractor/components/VehicleEditorScreen';
 
 export default function ContractorNewVehiclePage() {
-  return <VehicleEditorScreen />;
+  const { draftId } = useLocalSearchParams<{ draftId?: string }>();
+  return <VehicleEditorScreen key={draftId ?? 'new'} draftId={draftId} />;
 }

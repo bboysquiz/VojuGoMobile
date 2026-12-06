@@ -1,7 +1,11 @@
 import type { AuthResponse } from '../../../shared/api/auth.types';
 
 import {
+  cacheOfflineAccount,
   clearAuthTokens,
+  forgetOfflineAccount,
+  getAuthGeneration,
+  readOfflineAccount,
   saveAuthTokens,
 } from '../../../shared/api/auth-token-storage';
 
@@ -125,14 +129,35 @@ export async function confirmRegistrationCode(code: string, signal?: AbortSignal
   }
 }
 
-export function getSelf(signal?: AbortSignal) {
-  return apiRequest<SelfResponse>(
+export async function getSelf(signal?: AbortSignal) {
+  const generation = getAuthGeneration();
+  const user = await apiRequest<SelfResponse>(
     '/self',
     {
       method: 'GET',
       signal,
     }
   );
+  if (generation === getAuthGeneration() && !signal?.aborted) {
+    if (user.status === 'active' && user.roles.includes('contractor')) {
+      await cacheOfflineAccount(JSON.stringify(user)).catch(() => undefined);
+    } else {
+      await forgetOfflineAccount().catch(() => undefined);
+    }
+  }
+  return user;
+}
+
+export async function getOfflineContractor(): Promise<SelfResponse | null> {
+  try {
+    const generation = getAuthGeneration();
+    const cached = await readOfflineAccount();
+    if (!cached || generation !== getAuthGeneration()) return null;
+    const user: SelfResponse = JSON.parse(cached);
+    return user.id && user.status === 'active' && user.roles.includes('contractor') ? user : null;
+  } catch {
+    return null;
+  }
 }
 
 export function logout() {

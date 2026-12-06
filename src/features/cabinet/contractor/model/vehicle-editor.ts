@@ -3,9 +3,12 @@ import type {
   ContractorVehicleFormValue,
   CreateContractorVehicleRequest,
   VehiclePhotoSlot,
+  VehiclePhotoList,
   VehicleProperties,
+  VehiclePropertyValue,
   VehicleType,
 } from './contractor.types';
+import type { ServerVehicleDraft, VehiclePhotoIds } from './vehicle-drafts';
 
 export const stsSlots = ['sts_front', 'sts_back'] as const;
 export const equipmentSlots = ['front', 'rear', 'left', 'right'] as const;
@@ -15,6 +18,36 @@ export type VehiclePhotoAttachment = { id: string; localUri?: string };
 
 export function hasVehicleBeenApproved(vehicle: ContractorVehicle | null) {
   return Boolean(vehicle?.first_published_at || vehicle?.publication_status === 'published');
+}
+
+export function toVehicleForm(vehicle?: ContractorVehicle | null): ContractorVehicleFormValue {
+  return {
+    model: vehicle?.model ?? '',
+    license_plate: vehicle?.license_plate ?? '',
+    properties: { ...vehicle?.properties, type: vehicle?.properties.type ?? '' },
+  };
+}
+
+export function getVehiclePhotoIds(files: VehiclePhotoList): VehiclePhotoIds {
+  return Object.fromEntries(files.photos.map(({ slot, photo_id }) => [slot, photo_id]));
+}
+
+export function sameVehicleForm(a: ContractorVehicleFormValue, b: ContractorVehicleFormValue) {
+  const left = toVehiclePayload(a);
+  const right = toVehiclePayload(b);
+  if (left.model !== right.model || left.license_plate !== right.license_plate) return false;
+  const leftProperties: Record<string, VehiclePropertyValue> = left.properties ?? {};
+  const rightProperties: Record<string, VehiclePropertyValue> = right.properties ?? {};
+  return [...Object.keys(leftProperties), ...Object.keys(rightProperties)]
+    .every((key) => leftProperties[key] === rightProperties[key]);
+}
+
+export function sameServerDraft(a: ServerVehicleDraft, b: ServerVehicleDraft) {
+  return a.vehicle.id === b.vehicle.id &&
+    a.vehicle.publication_status === b.vehicle.publication_status &&
+    hasVehicleBeenApproved(a.vehicle) === hasVehicleBeenApproved(b.vehicle) &&
+    sameVehicleForm(toVehicleForm(a.vehicle), toVehicleForm(b.vehicle)) &&
+    [...stsSlots, ...equipmentSlots].every((slot) => a.photoIds[slot] === b.photoIds[slot]);
 }
 
 export const photoLabels: Record<VehiclePhotoSlot, string> = {

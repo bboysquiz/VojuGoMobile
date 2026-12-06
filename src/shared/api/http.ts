@@ -3,6 +3,7 @@ import type { AuthResponse } from './auth.types';
 import {
   clearAuthTokens,
   getAccessToken,
+  getAuthGeneration,
   getRefreshToken,
   saveAuthTokens,
 } from './auth-token-storage';
@@ -97,6 +98,9 @@ export async function refreshSession(): Promise<boolean> {
   }
 
   refreshPromise = (async () => {
+    const generation = getAuthGeneration();
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8000);
     try {
       const refreshToken = await getRefreshToken();
       const headers = new Headers({ Accept: 'application/json' });
@@ -105,6 +109,7 @@ export async function refreshSession(): Promise<boolean> {
         getApiUrl('/auth/refresh'),
         {
           method: 'POST',
+          signal: controller.signal,
           credentials: refreshToken ? undefined : 'include',
           headers,
           body: refreshToken ? JSON.stringify({ refresh_token: refreshToken }) : undefined,
@@ -112,7 +117,7 @@ export async function refreshSession(): Promise<boolean> {
       );
 
       if (!response.ok) {
-        if (response.status === 401) {
+        if (response.status === 401 && generation === getAuthGeneration()) {
           await clearAuthTokens();
         }
 
@@ -124,19 +129,23 @@ export async function refreshSession(): Promise<boolean> {
 
       if (
         !data.access_token ||
-        !data.refresh_token
+        !data.refresh_token ||
+        generation !== getAuthGeneration()
       ) {
         return false;
       }
 
       await saveAuthTokens(
         data.access_token,
-        data.refresh_token
+        data.refresh_token,
+        true,
       );
 
       return true;
     } catch {
       return false;
+    } finally {
+      clearTimeout(timeout);
     }
   })().finally(() => {
     refreshPromise = null;
@@ -218,8 +227,13 @@ export async function apiRequest<T>(
     );
   }
 
-  const responseBody =
-    await parseResponse(response);
+  let responseBody: unknown;
+  try {
+    responseBody = await parseResponse(response);
+  } catch (error) {
+    if (isAbortError(error)) throw error;
+    throw new ApiError('Соединение прервано. Попробуйте снова', 'NETWORK_ERROR', 0);
+  }
 
   if (!response.ok) {
     const error =

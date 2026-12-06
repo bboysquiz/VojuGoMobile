@@ -1,6 +1,6 @@
 import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Alert,
   KeyboardAvoidingView,
@@ -14,7 +14,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { ResponsiveGrid } from '../components/responsive-grid';
 import { useResponsiveLayout } from '../hooks/use-responsive-layout';
-import { getSelf, login } from '../features/auth/api/auth.api';
+import { getOfflineContractor, getSelf, login } from '../features/auth/api/auth.api';
 
 import { AuthInput } from '../features/auth/components/AuthInput';
 import { rememberRecoveryPhone } from '../features/auth/model/recovery-phone';
@@ -35,6 +35,14 @@ export default function LoginScreen() {
 
   const [passwordError, setPasswordError] =
     useState('');
+
+  useEffect(() => {
+    let active = true;
+    void getOfflineContractor().then((user) => {
+      if (active && user) router.replace('/cabinet/contractor/profile');
+    });
+    return () => { active = false; };
+  }, [router]);
 
   function handlePhoneChange(value: string) {
     setPhone(normalizePhoneInput(value));

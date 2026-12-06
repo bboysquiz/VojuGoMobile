@@ -1,7 +1,7 @@
 import { File } from 'expo-file-system';
 import * as ImagePicker from 'expo-image-picker';
-import { useRouter } from 'expo-router';
-import { useRef, useState } from 'react';
+import { usePreventRemove, useRouter } from 'expo-router';
+import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -20,6 +20,7 @@ import {
   uploadVehiclePhoto,
   withdrawVehiclePhotoChanges,
 } from '../api/contractor.api';
+import { ApiError, isAbortError } from '../../../../shared/api/http';
 import {
   createDefaultVehicleProperties,
   type VehiclePhotoSlot,
@@ -31,7 +32,6 @@ import {
   hasVehicleBeenApproved,
   photoLabels,
   stsSlots,
-  toVehiclePayload,
   validateVehicle,
   VEHICLE_PLATE_MAX_LENGTH,
 } from '../model/vehicle-editor';
@@ -41,6 +41,9 @@ import {
 } from './ContractorVehicleForm';
 import { useVehicleEditor } from '../model/use-vehicle-editor';
 import { CabinetEmailBanner } from '../../components/CabinetEmail';
+import { ProfileConfirmSheet } from '../../components/ProfileSheets';
+import { useCabinetEmail } from '../../model/cabinet-email';
+import { getVehicleTypeLabel } from '../../model/vehicle';
 import {
   vehicleEditorColors as colors,
   VehicleEditorHeader,
@@ -52,14 +55,24 @@ import {
 } from './VehicleEditorFields';
 import { type VehicleOption, VehicleOptionsSheet } from './VehicleOptionsSheet';
 
-export function VehicleEditorScreen({ vehicleId }: { vehicleId?: string }) {
+export function VehicleEditorScreen({ vehicleId, draftId }: { vehicleId?: string; draftId?: string }) {
+  const { user } = useCabinetEmail();
+  return user ? (
+    <VehicleEditor key={user.id} accountId={user.id} vehicleId={vehicleId} draftId={draftId} />
+  ) : null;
+}
+
+function VehicleEditor({ accountId, vehicleId, draftId }: { accountId: string; vehicleId?: string; draftId?: string }) {
   const router = useRouter();
-  const editor = useVehicleEditor(vehicleId);
+  const editor = useVehicleEditor(accountId, vehicleId, draftId);
   const { form, photos, changeForm, vehicle } = editor;
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [correctedComments, setCorrectedComments] = useState<Record<string, string>>({});
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
+  const [conflictOpen, setConflictOpen] = useState(false);
+  const [confirmCreate, setConfirmCreate] = useState(false);
   const [uploading, setUploading] = useState<VehiclePhotoSlot | null>(null);
   const [photoSource, setPhotoSource] = useState<VehiclePhotoSlot | null>(null);
   const [pendingPicker, setPendingPicker] = useState<boolean | null>(null);
@@ -69,6 +82,8 @@ export function VehicleEditorScreen({ vehicleId }: { vehicleId?: string }) {
     visible: boolean;
   } | null>(null);
   const action = useRef(false);
+  const pendingRequest = useRef<AbortController | null>(null);
+  const allowLeave = usePreventRemove((busy && !submitted) || uploading !== null || Boolean(editor.saveError));
   const scroller = useRef<ScrollViewInstance>(null);
   const sections = useRef<number[]>([]);
   const validation = validateVehicle(form, photos);
@@ -79,7 +94,7 @@ export function VehicleEditorScreen({ vehicleId }: { vehicleId?: string }) {
     vehicle?.publication_status === 'pending_verification';
   const readonly = approved || underReview;
   const locked = busy || uploading !== null;
-  const fieldsLocked = locked || readonly;
+  const fieldsLocked = locked || readonly || submitted;
   const changes = editor.replacement?.changes;
   const pendingReviewId = changes?.submitted_review_id;
   const rejectionReason = approved
@@ -104,6 +119,8 @@ export function VehicleEditorScreen({ vehicleId }: { vehicleId?: string }) {
   );
   const current = completed.indexOf(false);
 
+  useEffect(() => () => pendingRequest.current?.abort(), []);
+
   function closeSelect() {
     // Keep the options mounted while the modal slides out.
     setSelect((selection) => selection?.visible ? { ...selection, visible: false } : selection);
@@ -127,7 +144,8 @@ export function VehicleEditorScreen({ vehicleId }: { vehicleId?: string }) {
     if (action.current) return;
     action.current = true;
     try {
-      if (!readonly && editor.hasUnsavedChanges()) await editor.saveDraft();
+      if (!readonly && !submitted) editor.saveLocally();
+      if (editor.saveError) allowLeave();
       if (vehicleId && router.canGoBack()) router.back();
       else returnToProfile();
     } catch (cause) {
@@ -176,28 +194,36 @@ export function VehicleEditorScreen({ vehicleId }: { vehicleId?: string }) {
       if (sizeBytes <= 0 || sizeBytes > 10 * 1024 * 1024) {
         throw new Error('Размер фотографии должен быть до 10 МБ');
       }
-      const id = approved && vehicle ? vehicle.id : await editor.saveDraft();
-      const upload = await uploadVehiclePhoto(id, slot, {
+      const photo = {
         uri: asset.uri,
         name: asset.fileName ?? 'photo',
         type,
         sizeBytes,
         file: asset.file,
-      });
-      const attachment = { id: upload.upload_id, localUri: asset.uri };
-      if (approved) {
-        await editor.refreshReplacement(id, { slot, attachment });
+      };
+      if (approved && vehicle) {
+        const controller = new AbortController();
+        pendingRequest.current = controller;
+        await editor.requireCurrentAccount(controller.signal);
+        const upload = await uploadVehiclePhoto(vehicle.id, slot, photo, controller.signal);
+        await editor.refreshReplacement(vehicle.id, { slot, attachment: { id: upload.upload_id, localUri: asset.uri } });
+      } else if (Platform.OS === 'web') {
+        const controller = new AbortController();
+        pendingRequest.current = controller;
+        await editor.saveWebPhoto(slot, photo, controller.signal);
       } else {
-        editor.setPhotos((previous) => ({ ...previous, [slot]: attachment }));
+        await editor.addDraftPhoto(slot, photo);
       }
       clearField('photos.' + slot);
     } catch (cause) {
+      if (isAbortError(cause)) return;
       const message =
         cause instanceof Error
           ? cause.message
           : 'Не удалось загрузить фотографию';
       setErrors((previous) => ({ ...previous, ['photos.' + slot]: message }));
     } finally {
+      pendingRequest.current = null;
       action.current = false;
       setUploading(null);
     }
@@ -218,43 +244,90 @@ export function VehicleEditorScreen({ vehicleId }: { vehicleId?: string }) {
       scroller.current?.scrollTo({ y: sections.current[first] ?? 0 });
   }
 
-  async function submit() {
-    if (action.current || readonly) return;
-    if (Object.keys(validation).length > 0) {
+  async function submit(publish: boolean) {
+    if (action.current || readonly || submitted || editor.conflict) return;
+    if (publish && Object.keys(validation).length > 0) {
       showErrors(validation);
       return;
     }
     action.current = true;
     setBusy(true);
     setError('');
+    const controller = new AbortController();
+    pendingRequest.current = controller;
+    const timeout = setTimeout(() => controller.abort(), 120000);
     try {
-      const id = await editor.saveDraft();
-      const published = await publishContractorVehicle({
-        ...toVehiclePayload(form),
-        vehicle_id: id,
-      });
-      if (published.publication_status === 'draft') {
-        setError('Техника сохранена как черновик, но не отправлена на проверку');
-        return;
+      const { id, payload, alreadyPublished } = await editor.syncDraft(controller.signal);
+      if (publish && !alreadyPublished) {
+        editor.checkSession(controller.signal);
+        editor.markPublishing();
+        const published = await publishContractorVehicle({
+          ...payload, vehicle_id: id,
+        }, controller.signal);
+        if (published.publication_status === 'draft') {
+          setError('Техника сохранена как черновик. Отправьте её на проверку ещё раз');
+          return;
+        }
       }
+      setSubmitted(true);
+      editor.clearDraft();
+      allowLeave();
       returnToProfile();
     } catch (cause) {
       const invalid = readVehiclePublishValidation(cause);
-      if (invalid)
+      if (cause instanceof ApiError && cause.code === 'VEHICLE_DRAFT_CONFLICT') {
+        setConflictOpen(true);
+        return;
+      }
+      if (invalid) {
         showErrors(
           Object.fromEntries(
             invalid.errors.map(({ field, message }) => [field, message]),
           ),
         );
-      else
+      } else if (cause instanceof Error && 'photoSlot' in cause) {
+        showErrors({ ['photos.' + String(cause.photoSlot)]: cause.message });
+        setError('Не удалось отправить фото. Данные черновика сохранены на устройстве');
+      } else {
         setError(
-          cause instanceof Error
-            ? cause.message
-            : 'Не удалось отправить технику на проверку',
+          isAbortError(cause) ? 'Сервер не ответил вовремя. Повторите попытку' :
+            cause instanceof Error ? cause.message : 'Не удалось отправить технику',
         );
+      }
     } finally {
+      clearTimeout(timeout);
+      pendingRequest.current = null;
       action.current = false;
       setBusy(false);
+    }
+  }
+
+  function saveSeparateDraft() {
+    try {
+      editor.saveAsNew();
+      setConflictOpen(false);
+      setError('');
+    } catch {
+      setError('Не удалось сохранить отдельный черновик на устройстве');
+    }
+  }
+
+  function confirmNewServerDraft() {
+    try {
+      editor.allowNewServerDraft();
+      setConfirmCreate(false);
+      setError('');
+    } catch {
+      setError('Не удалось сохранить черновик на устройстве');
+    }
+  }
+
+  function retryLocalSave() {
+    try {
+      editor.saveLocally();
+      setError('');
+    } catch {
+      setError('Не удалось сохранить черновик на устройстве');
     }
   }
 
@@ -290,7 +363,7 @@ export function VehicleEditorScreen({ vehicleId }: { vehicleId?: string }) {
   }
 
   function photoLocked(slot: VehiclePhotoSlot) {
-    return locked || underReview || Boolean(pendingReviewId) ||
+    return locked || submitted || underReview || Boolean(pendingReviewId) ||
       (approved && slot.startsWith('sts_'));
   }
 
@@ -358,7 +431,7 @@ export function VehicleEditorScreen({ vehicleId }: { vehicleId?: string }) {
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
       <VehicleEditorHeader
-        editing={Boolean(vehicleId)}
+        editing={Boolean(vehicleId || draftId)}
         title={vehicle?.model || undefined}
         onClose={() => void close()}
       />
@@ -435,11 +508,8 @@ export function VehicleEditorScreen({ vehicleId }: { vehicleId?: string }) {
               <>
                 <VehicleSelectField
                   label="Тип техники"
-                  value={
-                    editor.types.find(
-                      (option) => option.value === form.properties.type,
-                    )?.label
-                  }
+                  value={editor.types.find((option) => option.value === form.properties.type)?.label ||
+                    getVehicleTypeLabel(form.properties.type) || undefined}
                   error={errorFor('properties.type')}
                     disabled={fieldsLocked}
                   onPress={() =>
@@ -541,14 +611,21 @@ export function VehicleEditorScreen({ vehicleId }: { vehicleId?: string }) {
             )}
           </ScrollView>
           <View style={styles.actionBar}>
+            {editor.localDraft && !editor.saveError && !submitted && (
+              <Text accessibilityLiveRegion="polite" style={styles.hint}>Черновик сохранён на устройстве</Text>
+            )}
             {!!(error || editor.saveError) && (
               <Text style={styles.error}>{error || editor.saveError}</Text>
             )}
-            {!underReview && (
+            {submitted ? (
+              <Pressable accessibilityRole="button" onPress={returnToProfile} style={styles.button}>
+                <Text style={styles.buttonText}>К моей технике</Text>
+              </Pressable>
+            ) : !underReview && (
               <Pressable
                 accessibilityRole="button"
-                disabled={locked}
-                onPress={() => void (approved ? updatePhotoReview() : submit())}
+                disabled={locked || editor.conflict || editor.localDraft?.creationUnconfirmed}
+                onPress={() => void (approved ? updatePhotoReview() : submit(true))}
                 style={styles.button}
               >
                 {busy ? (
@@ -562,6 +639,31 @@ export function VehicleEditorScreen({ vehicleId }: { vehicleId?: string }) {
                       : 'Отправить на проверку'}
                   </Text>
                 )}
+              </Pressable>
+            )}
+            {editor.localDraft && !readonly && !submitted && !editor.conflict && !editor.localDraft.creationUnconfirmed && (
+              <Pressable accessibilityRole="button" disabled={locked} onPress={() => void submit(false)} style={styles.secondaryButton}>
+                <Text style={styles.secondaryButtonText}>Отправить черновик на сервер</Text>
+              </Pressable>
+            )}
+            {editor.localDraft?.creationUnconfirmed && !submitted && (
+              <>
+                <Text accessibilityLiveRegion="polite" style={styles.hint}>
+                  Сервер не подтвердил создание черновика. Проверьте раздел «Моя техника».
+                </Text>
+                <Pressable accessibilityRole="button" disabled={locked} onPress={() => setConfirmCreate(true)} style={styles.secondaryButton}>
+                  <Text style={styles.secondaryButtonText}>Разрешить повторное создание</Text>
+                </Pressable>
+              </>
+            )}
+            {!!editor.saveError && !submitted && (
+              <Pressable accessibilityRole="button" onPress={retryLocalSave} style={styles.secondaryButton}>
+                <Text style={styles.secondaryButtonText}>Повторить сохранение</Text>
+              </Pressable>
+            )}
+            {editor.conflict && !submitted && (
+              <Pressable accessibilityRole="button" disabled={locked} onPress={() => setConflictOpen(true)} style={styles.secondaryButton}>
+                <Text style={styles.secondaryButtonText}>Сохранить отдельно</Text>
               </Pressable>
             )}
           </View>
@@ -595,6 +697,28 @@ export function VehicleEditorScreen({ vehicleId }: { vehicleId?: string }) {
       )}
       {select && (
         <VehicleOptionsSheet {...select} animationType="slide" onClose={closeSelect} />
+      )}
+      {conflictOpen && (
+        <ProfileConfirmSheet
+          title="Черновик на сервере изменился"
+          description="Правки с телефона сохранены. Можно продолжить с ними в отдельном черновике. Понадобится заново добавить фото, которые были только на сервере."
+          confirmLabel="Сохранить отдельно"
+          error={error}
+          busy={false}
+          onClose={() => setConflictOpen(false)}
+          onConfirm={saveSeparateDraft}
+        />
+      )}
+      {confirmCreate && (
+        <ProfileConfirmSheet
+          title="Создать черновик повторно?"
+          description="Если предыдущая отправка дошла до сервера, появится ещё один черновик. Сначала проверьте раздел «Моя техника»."
+          confirmLabel="Разрешить повтор"
+          busy={false}
+          error={error}
+          onClose={() => setConfirmCreate(false)}
+          onConfirm={confirmNewServerDraft}
+        />
       )}
     </KeyboardAvoidingView>
   );
@@ -659,4 +783,6 @@ const styles = StyleSheet.create({
     fontSize: 14,
     lineHeight: 18,
   },
+  secondaryButton: { minHeight: 44, alignItems: 'center', justifyContent: 'center' },
+  secondaryButtonText: { color: colors.text, fontFamily: 'Roboto_500Medium', fontSize: 14 },
 });

@@ -54,7 +54,7 @@ interface CompletedOrderList {
   next_cursor?: string;
 }
 
-export async function getVehicleTypes(): Promise<
+export async function getVehicleTypes(signal?: AbortSignal): Promise<
   VehicleTypeOption[]
 > {
   const response =
@@ -62,6 +62,7 @@ export async function getVehicleTypes(): Promise<
       '/vehicle-types',
       {
         method: 'GET',
+        signal,
       }
     );
 
@@ -97,7 +98,7 @@ export async function createContractorVehicle(
   signal?: AbortSignal,
 ) {
   return normalizeVehicle(await apiRequest<VehicleResponse>('/vehicles', {
-    method: 'POST', body: payload, signal,
+    method: 'POST', body: payload, signal, retryOnUnauthorized: false,
   }));
 }
 

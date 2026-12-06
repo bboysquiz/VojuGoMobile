@@ -4,6 +4,8 @@ import type { useEmailVerification } from './use-email-verification';
 
 export const CabinetEmailContext = createContext<{
   user: SelfResponse | null;
+  offline: boolean;
+  retryConnection: () => void;
   onProfileChange: (user: SelfResponse) => void;
   showSuccessToast: (message: string) => void;
   verification: ReturnType<typeof useEmailVerification>;

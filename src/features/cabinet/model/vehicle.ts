@@ -6,12 +6,13 @@ export interface VehicleProperties {
   [key: string]: VehiclePropertyValue;
 }
 
+export const vehicleTypeLabels = {
+  crane_truck: 'Манипулятор', backhoe_loader: 'Экскаватор-погрузчик', tractor: 'Трактор',
+  dump_truck: 'Самосвал', aerial_platform: 'Автовышка', tow_truck: 'Эвакуатор', mini_loader: 'Мини-погрузчик',
+} satisfies Record<VehicleType, string>;
+
 export function getVehicleTypeLabel(type: string): string {
-  const labels: Record<string, string> = {
-    crane_truck: 'Манипулятор', backhoe_loader: 'Экскаватор-погрузчик', tractor: 'Трактор',
-    dump_truck: 'Самосвал', aerial_platform: 'Автовышка', tow_truck: 'Эвакуатор', mini_loader: 'Мини-погрузчик',
-  };
-  return labels[type] ?? type;
+  return Object.hasOwn(vehicleTypeLabels, type) ? vehicleTypeLabels[type as VehicleType] : type;
 }
 
 export function getVehiclePropertyLabel(name: string): string {
