@@ -103,14 +103,32 @@ async function waitForVehiclePhotoUpload(
   return state;
 }
 
-export async function resumeVehiclePhotoUpload(vehicleId: string, uploadId: string, signal?: AbortSignal) {
+export async function resumeVehiclePhotoUpload(
+  vehicleId: string, uploadId: string, signal?: AbortSignal, transferPending = false,
+) {
   let state = await getVehiclePhotoUpload(vehicleId, uploadId, signal).catch((error: unknown) => {
     if (error instanceof ApiError && error.status === 404) return null;
     throw error;
   });
   if (!state) return null;
+  if (state.status === 'pending' && transferPending) {
+    // The slot cannot accept another upload while this incomplete transfer still owns it.
+    try {
+      await cancelVehiclePhotoUpload(vehicleId, uploadId, signal);
+      return null;
+    } catch (error) {
+      if (error instanceof ApiError && (error.status === 404 || error.status === 410)) return null;
+      if (!(error instanceof ApiError) || error.status !== 409) throw error;
+      state = await getVehiclePhotoUpload(vehicleId, uploadId, signal);
+    }
+  }
   if (state.status === 'pending') {
-    state = await completeVehiclePhotoUpload(vehicleId, uploadId, signal);
+    try {
+      state = await completeVehiclePhotoUpload(vehicleId, uploadId, signal);
+    } catch (error) {
+      if (error instanceof ApiError && (error.status === 409 || error.status === 410)) return null;
+      throw error;
+    }
   }
   while (state.status === 'pending' || state.status === 'processing') {
     await pauseBeforePolling(signal);
@@ -130,7 +148,7 @@ export async function uploadVehiclePhoto(
   slot: VehiclePhotoSlot,
   photo: VehiclePhotoFile,
   signal?: AbortSignal,
-  onTransferred?: (uploadId: string) => void,
+  onProgress?: (uploadId: string, transferPending: boolean) => void,
 ): Promise<VehiclePhotoUploadState> {
   let file = Platform.OS === 'web' ? photo.file : new NativeFile(photo.uri);
   const type = file?.type ?? photo.type;
@@ -156,6 +174,7 @@ export async function uploadVehiclePhoto(
   });
 
   try {
+    onProgress?.(session.upload_id, true);
     const url = new URL(session.url);
     if ((url.protocol !== 'https:' && url.protocol !== 'http:') || session.method !== 'POST') {
       throw new ApiError('Сервер вернул некорректный адрес загрузки', 'invalid_upload_url', 0);
@@ -171,7 +190,7 @@ export async function uploadVehiclePhoto(
     if (!response.ok) {
       throw new ApiError('Не удалось загрузить фотографию', 'photo_transfer_failed', response.status);
     }
-    onTransferred?.(session.upload_id);
+    onProgress?.(session.upload_id, false);
   } catch (error) {
     // Free the slot when the file did not reach storage.
     try {

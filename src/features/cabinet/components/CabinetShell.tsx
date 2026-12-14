@@ -1,6 +1,7 @@
 import { Image } from 'expo-image';
+import { addNetworkStateListener, getNetworkStateAsync, type NetworkState } from 'expo-network';
 import { usePathname, useRouter } from 'expo-router';
-import { type ReactNode, useEffect, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, AppState, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { SuccessToast } from '../../../components/success-toast';
@@ -11,6 +12,7 @@ import { getOfflineContractor, getSelf, type SelfResponse } from '../../auth/api
 import { ContractorPushRegistration } from '../../notifications/components/ContractorPushRegistration';
 import { CabinetEmailContext } from '../model/cabinet-email';
 import { useEmailVerification } from '../model/use-email-verification';
+import { useVehicleDraftSync } from '../contractor/model/use-vehicle-draft-sync';
 import {
   CabinetBottomNavigation,
   CustomerCreateButton,
@@ -29,17 +31,53 @@ export function CabinetShell({
   const router = useRouter();
   const pathname = usePathname();
   const { isLandscape } = useResponsiveLayout();
+  const [contractorConnected, setContractorConnected] = useState(true);
   const [user, setUser] = useState<SelfResponse | null>(null);
   const [offline, setOffline] = useState(false);
   const [accessCheck, setAccessCheck] = useState(0);
+  const knownAccountGeneration = useRef<number | null>(null);
   const [successToast, setSuccessToast] = useState<{ message: string } | null>(null);
   const verification = useEmailVerification(user, setUser, () => {
     showSuccessToast('Почта подтверждена');
   });
+  const onDraftServerConnected = useCallback(() => setOffline(false), []);
+  useVehicleDraftSync(
+    role === 'contractor' && user?.status === 'active' ? user.id : undefined,
+    contractorConnected,
+    onDraftServerConnected,
+  );
 
   function showSuccessToast(message: string) {
     setSuccessToast({ message });
   }
+
+  useEffect(() => {
+    if (role !== 'contractor') return;
+    let disposed = false;
+    let revision = 0;
+    function update({ isConnected, isInternetReachable }: NetworkState) {
+      if (!disposed) setContractorConnected(isConnected !== false && isInternetReachable !== false);
+    }
+    function refresh() {
+      const current = ++revision;
+      void getNetworkStateAsync().then((state) => {
+        if (current === revision) update(state);
+      }).catch(() => undefined);
+    }
+    const network = addNetworkStateListener((state) => {
+      revision += 1;
+      update(state);
+    });
+    const app = AppState.addEventListener('change', (state) => {
+      if (state === 'active') refresh();
+    });
+    refresh();
+    return () => {
+      disposed = true;
+      network.remove();
+      app.remove();
+    };
+  }, [role]);
 
   useEffect(() => {
     if (!successToast) return;
@@ -57,24 +95,34 @@ export function CabinetShell({
       const current = new AbortController();
       const generation = getAuthGeneration();
       check = current;
+      if (!contractorConnected && knownAccountGeneration.current === generation) return;
       const timeout = role === 'contractor' ? setTimeout(() => current.abort(), 10000) : undefined;
       try {
+        if (!contractorConnected) throw new ApiError('Нет подключения к интернету', 'NETWORK_ERROR', 0);
         const user = await getSelf(current.signal);
         if (cancelled || check !== current || generation !== getAuthGeneration()) return;
         if (!user.roles.includes(role)) {
+          knownAccountGeneration.current = null;
           setUser(null);
           router.replace('/');
           return;
         }
+        knownAccountGeneration.current = generation;
         setUser(user);
         setOffline(false);
       } catch (error) {
         if (cancelled || check !== current) return;
         const unavailable = current.signal.aborted ||
           (error instanceof ApiError && (error.code === 'NETWORK_ERROR' || error.status >= 500));
+        if (unavailable && generation !== getAuthGeneration()) return;
+        if (role === 'contractor' && unavailable && knownAccountGeneration.current === generation) {
+          setOffline(true);
+          return;
+        }
         const cached = role === 'contractor' && unavailable ? await getOfflineContractor() : null;
-        if (cancelled || check !== current) return;
+        if (cancelled || check !== current || (unavailable && generation !== getAuthGeneration())) return;
         if (cached) {
+          knownAccountGeneration.current = generation;
           setUser(cached);
           setOffline(true);
         } else {
@@ -82,6 +130,7 @@ export function CabinetShell({
             await forgetOfflineAccount().catch(() => undefined);
           }
           if (cancelled || check !== current) return;
+          knownAccountGeneration.current = null;
           setUser(null);
           router.replace('/');
         }
@@ -98,7 +147,7 @@ export function CabinetShell({
       check?.abort();
       subscription?.remove();
     };
-  }, [accessCheck, role, router]);
+  }, [accessCheck, contractorConnected, role, router]);
 
   const showCreate =
     role === 'customer' && pathname === '/cabinet/customer/orders';
@@ -108,13 +157,13 @@ export function CabinetShell({
     (isProfile || pathname.startsWith('/cabinet/contractor/vehicles/'));
 
   return (
-    <CabinetEmailContext.Provider value={{ user, offline, retryConnection: () => setAccessCheck((value) => value + 1),
+    <CabinetEmailContext.Provider value={{ user, offline: offline || !contractorConnected, retryConnection: () => setAccessCheck((value) => value + 1),
       onProfileChange: setUser, verification, showSuccessToast }}>
       <SafeAreaView
         edges={['top', 'left', 'right']}
         style={[styles.frame, usesOwnHeader && styles.content]}
       >
-        {role === 'contractor' && user?.status === 'active' && !offline ? <ContractorPushRegistration accountId={user.id} /> : null}
+        {role === 'contractor' && user?.status === 'active' && !offline && contractorConnected ? <ContractorPushRegistration accountId={user.id} /> : null}
         {!usesOwnHeader && (
           <View style={[styles.header, isLandscape && styles.headerLandscape]}>
             <Image

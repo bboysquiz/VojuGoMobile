@@ -11,6 +11,7 @@ import type {
   VehicleTypeOption,
 } from './contractor.types';
 import { draftStorage } from './vehicle-draft-storage';
+import { sameVehicleForm, toVehicleForm } from './vehicle-editor';
 
 export type VehiclePhotoIds = Partial<Record<VehiclePhotoSlot, string>>;
 export type ServerVehicleDraft = { vehicle: ContractorVehicle; photoIds: VehiclePhotoIds };
@@ -19,6 +20,7 @@ export type DraftPhoto = Pick<VehiclePhotoFile, 'type' | 'sizeBytes'> & {
   name: string;
   uploaded?: boolean;
   uploadId?: string;
+  transferPending?: boolean;
   replacesUpload?: boolean;
 };
 
@@ -34,6 +36,19 @@ export interface VehicleDraft {
   savedOnServer?: boolean;
   publishAttempted?: boolean;
   fieldUpdate?: ContractorVehicleFormValue;
+  conflict?: boolean;
+}
+
+type DraftChange = { accountId: string; id: string; source: 'local' | 'sync' };
+const draftListeners = new Set<(change: DraftChange) => void>();
+
+export function subscribeToVehicleDrafts(listener: (change: DraftChange) => void) {
+  draftListeners.add(listener);
+  return () => { draftListeners.delete(listener); };
+}
+
+export function notifyVehicleDraftChange({ accountId, id }: Pick<VehicleDraft, 'accountId' | 'id'>, source: DraftChange['source']) {
+  for (const listener of draftListeners) listener({ accountId, id, source });
 }
 
 const vehicleTypesKey = 'vehicle-types:v1';
@@ -82,8 +97,15 @@ export function createVehicleDraft(accountId: string, form: ContractorVehicleFor
   return { version: 1, id: randomUUID(), accountId, updatedAt: Date.now(), form, photos: {}, server };
 }
 
-export function writeVehicleDraft(draft: VehicleDraft) {
+export function isVehicleDraftSynced(draft: VehicleDraft) {
+  return Boolean(draft.server && !draft.conflict && !draft.fieldUpdate &&
+    sameVehicleForm(draft.form, toVehicleForm(draft.server.vehicle)) &&
+    Object.values(draft.photos).every((photo) => photo.uploaded && !photo.uploadId));
+}
+
+export function writeVehicleDraft(draft: VehicleDraft, source: DraftChange['source'] = 'local') {
   draftStorage.setItemSync(draftKey(draft.accountId, draft.id), JSON.stringify(draft));
+  notifyVehicleDraftChange(draft, source);
 }
 
 function photoDirectory({ accountId, id }: VehicleDraft) {
@@ -126,6 +148,7 @@ export function removeDraftPhoto(draft: VehicleDraft, photo: DraftPhoto) {
 
 export function deleteVehicleDraft(draft: VehicleDraft) {
   draftStorage.removeItemSync(draftKey(draft.accountId, draft.id));
+  notifyVehicleDraftChange(draft, 'local');
   if (!Object.keys(draft.photos).length) return;
   try {
     const directory = photoDirectory(draft);

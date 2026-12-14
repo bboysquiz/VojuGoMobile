@@ -17,7 +17,11 @@ import {
 import { EquipmentPassport, EquipmentRow } from './EquipmentPassport';
 import { ProfileConfirmSheet } from '../../components/ProfileSheets';
 import { useCabinetEmail } from '../../model/cabinet-email';
-import { deleteVehicleDraft, getDraftPhotoSlots, listVehicleDrafts, type VehicleDraft } from '../model/vehicle-drafts';
+import { runVehicleDraftOperation } from '../model/vehicle-draft-sync';
+import {
+  deleteVehicleDraft, getDraftPhotoSlots, isVehicleDraftSynced, listVehicleDrafts, readVehicleDraft,
+  subscribeToVehicleDrafts, type VehicleDraft,
+} from '../model/vehicle-drafts';
 
 interface FleetItem {
   vehicle: ContractorVehicle;
@@ -238,14 +242,23 @@ export function ContractorEquipmentSection() {
 
   useFocusEffect(
     useCallback(() => {
-      try {
-        setLocalDrafts(accountId ? listVehicleDrafts(accountId) : []);
-        setLocalError('');
-      } catch {
-        setLocalError('Не удалось открыть черновики на устройстве');
+      function refreshLocalDrafts() {
+        try {
+          setLocalDrafts(accountId ? listVehicleDrafts(accountId) : []);
+          setLocalError('');
+        } catch {
+          setLocalError('Не удалось открыть черновики на устройстве');
+        }
       }
+      refreshLocalDrafts();
+      const unsubscribe = subscribeToVehicleDrafts((change) => {
+        if (change.accountId === accountId) refreshLocalDrafts();
+      });
       void load();
-      return () => request.current?.abort();
+      return () => {
+        unsubscribe();
+        request.current?.abort();
+      };
     }, [accountId, load]),
   );
 
@@ -272,8 +285,18 @@ export function ContractorEquipmentSection() {
     try {
       if ('local' in deleteTarget) {
         const draft = deleteTarget.local;
-        deleteVehicleDraft(draft);
-        setLocalDrafts((current) => current.filter(({ id }) => id !== draft.id));
+        const serverId = isVehicleDraftSynced(draft) ? draft.server?.vehicle.id : undefined;
+        await runVehicleDraftOperation(draft, async () => {
+          const current = readVehicleDraft(draft.accountId, draft.id);
+          if (!current) return;
+          if (serverId) {
+            await deleteContractorVehicle(serverId);
+            setState((previous) => previous.status === 'ready'
+              ? { status: 'ready', items: previous.items.filter(({ vehicle }) => vehicle.id !== serverId) }
+              : previous);
+          }
+          deleteVehicleDraft(current);
+        });
       } else {
         const { serverId } = deleteTarget;
         await deleteContractorVehicle(serverId);
@@ -311,7 +334,7 @@ export function ContractorEquipmentSection() {
         const steps = draftSteps({ ...draft.form, properties: { ...draft.form.properties,
           type: draft.form.properties.type || undefined } }, getDraftPhotoSlots(draft));
         return (
-          <DraftCard key={`local-${draft.id}`} title={title} local steps={steps}
+          <DraftCard key={`local-${draft.id}`} title={title} local={!isVehicleDraftSynced(draft)} steps={steps}
             onResume={() => openDraft(draft.id)} onDelete={() => {
               setDeleteError('');
               setDeleteTarget({ local: draft });
@@ -451,7 +474,7 @@ export function ContractorEquipmentSection() {
       {deleteTarget ? (
         <ProfileConfirmSheet
           title="Удалить черновик?"
-          description={'local' in deleteTarget
+          description={'local' in deleteTarget && !isVehicleDraftSynced(deleteTarget.local)
             ? 'Удалить сохранённые на этом устройстве данные и фотографии?'
             : 'Удалить черновик техники вместе с добавленными фотографиями?'}
           confirmLabel={deleting ? 'Удаляем…' : 'Удалить'}

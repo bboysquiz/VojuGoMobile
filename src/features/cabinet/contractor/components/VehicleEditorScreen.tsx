@@ -40,6 +40,7 @@ import {
   vehicleBooleanGroup,
 } from './ContractorVehicleForm';
 import { useVehicleEditor } from '../model/use-vehicle-editor';
+import { isVehicleDraftSynced } from '../model/vehicle-drafts';
 import { CabinetEmailBanner } from '../../components/CabinetEmail';
 import { ProfileConfirmSheet } from '../../components/ProfileSheets';
 import { useCabinetEmail } from '../../model/cabinet-email';
@@ -244,9 +245,9 @@ function VehicleEditor({ accountId, vehicleId, draftId }: { accountId: string; v
       scroller.current?.scrollTo({ y: sections.current[first] ?? 0 });
   }
 
-  async function submit(publish: boolean) {
+  async function submitForReview() {
     if (action.current || readonly || submitted || editor.conflict) return;
-    if (publish && Object.keys(validation).length > 0) {
+    if (Object.keys(validation).length > 0) {
       showErrors(validation);
       return;
     }
@@ -257,20 +258,23 @@ function VehicleEditor({ accountId, vehicleId, draftId }: { accountId: string; v
     pendingRequest.current = controller;
     const timeout = setTimeout(() => controller.abort(), 120000);
     try {
-      const { id, payload, alreadyPublished } = await editor.syncDraft(controller.signal);
-      if (publish && !alreadyPublished) {
-        editor.checkSession(controller.signal);
-        editor.markPublishing();
-        const published = await publishContractorVehicle({
-          ...payload, vehicle_id: id,
-        }, controller.signal);
-        if (published.publication_status === 'draft') {
-          setError('Техника сохранена как черновик. Отправьте её на проверку ещё раз');
-          return;
+      const sent = await editor.withSyncedDraft(controller.signal, async ({ id, payload, alreadyPublished }) => {
+        if (!alreadyPublished) {
+          editor.checkSession(controller.signal);
+          editor.markPublishing();
+          const published = await publishContractorVehicle({
+            ...payload, vehicle_id: id,
+          }, controller.signal);
+          if (published.publication_status === 'draft') {
+            setError('Техника сохранена как черновик. Отправьте её на проверку ещё раз');
+            return false;
+          }
         }
-      }
+        editor.clearDraft();
+        return true;
+      });
+      if (!sent) return;
       setSubmitted(true);
-      editor.clearDraft();
       allowLeave();
       returnToProfile();
     } catch (cause) {
@@ -611,8 +615,10 @@ function VehicleEditor({ accountId, vehicleId, draftId }: { accountId: string; v
             )}
           </ScrollView>
           <View style={styles.actionBar}>
-            {editor.localDraft && !editor.saveError && !submitted && (
-              <Text accessibilityLiveRegion="polite" style={styles.hint}>Черновик сохранён на устройстве</Text>
+            {editor.localDraft && !isVehicleDraftSynced(editor.localDraft) && !editor.saveError && !submitted && (
+              <Text accessibilityLiveRegion="polite" style={styles.hint}>
+                Черновик сохранён на устройстве
+              </Text>
             )}
             {!!(error || editor.saveError) && (
               <Text style={styles.error}>{error || editor.saveError}</Text>
@@ -624,8 +630,8 @@ function VehicleEditor({ accountId, vehicleId, draftId }: { accountId: string; v
             ) : !underReview && (
               <Pressable
                 accessibilityRole="button"
-                disabled={locked || editor.conflict || editor.localDraft?.creationUnconfirmed}
-                onPress={() => void (approved ? updatePhotoReview() : submit(true))}
+                disabled={locked || editor.syncing || editor.conflict || editor.localDraft?.creationUnconfirmed}
+                onPress={() => void (approved ? updatePhotoReview() : submitForReview())}
                 style={styles.button}
               >
                 {busy ? (
@@ -641,12 +647,7 @@ function VehicleEditor({ accountId, vehicleId, draftId }: { accountId: string; v
                 )}
               </Pressable>
             )}
-            {editor.localDraft && !readonly && !submitted && !editor.conflict && !editor.localDraft.creationUnconfirmed && (
-              <Pressable accessibilityRole="button" disabled={locked} onPress={() => void submit(false)} style={styles.secondaryButton}>
-                <Text style={styles.secondaryButtonText}>Отправить черновик на сервер</Text>
-              </Pressable>
-            )}
-            {editor.localDraft?.creationUnconfirmed && !submitted && (
+            {editor.localDraft?.creationUnconfirmed && !editor.syncing && !submitted && (
               <>
                 <Text accessibilityLiveRegion="polite" style={styles.hint}>
                   Сервер не подтвердил создание черновика. Проверьте раздел «Моя техника».
